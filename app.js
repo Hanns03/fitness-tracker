@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '3.1.0';
+const VERSION = '4.0.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -225,6 +225,15 @@ function lastTime(exId, beforeId) {
   }
   return null;
 }
+function prevNote(exId, beforeId) {
+  const ss = liveSessions().filter(s => s.id !== beforeId && !s.imported).sort(sessionSort).reverse();
+  for (const s of ss) {
+    const e = s.entries.find(x => x.exId === exId && !x.hold && !x.notToday);
+    if (e) return e.note ? { date: s.date, note: e.note } : null;
+  }
+  return null;
+}
+function sessionReps(s) { return s.entries.reduce((n, e) => n + entryReps(e, exById(e.exId)).n, 0); }
 function logChange(c) {
   db.changes.push(Object.assign({ id: uid(), at: nowISO(), date: isoDate() }, c));
 }
@@ -266,7 +275,7 @@ function render() {
   const fn = { today: renderToday, progress: renderProgress, history: renderHistory, exercises: renderExercises,
     settings: renderSettings, workout: renderWorkout }[ui.page];
   m.innerHTML = fn();
-  if (inWk) tickTimer();
+  if (!inWk && (timer.end || timer.ringing)) stopTimer(true);
 }
 
 /* ================= Today ================= */
@@ -347,8 +356,7 @@ function renderWorkout() {
   const counted = s.entries.filter(e => !e.hold);
   const nDone = counted.filter(entryComplete).length;
   const pct = counted.length ? Math.round(nDone / counted.length * 100) : 0;
-  const timers = editing ? '' : `<span id="timerSlot"></span>
-      <button class="chip" data-act="timer" data-sec="120">2 min</button><button class="chip" data-act="timer" data-sec="180">3 min</button>`;
+  const timers = editing ? '' : `<button class="chip" data-act="timer" data-sec="120">2 min</button><button class="chip" data-act="timer" data-sec="180">3 min</button>`;
   const head = `<div class="wk-head" style="--gc:${g.color}"><div class="inner">
     <div><div class="wk-title">${editing ? 'Editing ' + fmtDate(s.date) + ' · ' : ''}${esc(s.groupName)}</div><div class="wk-var">${esc(s.variationName)}</div></div>
     <div><div class="wk-count">${nDone} of ${counted.length} done</div><div class="wk-bar"><i style="width:${pct}%"></i></div></div>
@@ -378,6 +386,7 @@ function rowHtml(s, e, i) {
     sm = [loadText(e), t + (e.sets.some(x => x.b) ? ' + bonus' : '')].filter(Boolean).join(' · ');
     if (e.optional) tags = '<span class="tag">optional</span>';
   }
+  if (e.note && !s.imported) tags += '<span class="tag note" title="Has a note">✎ note</span>';
   return `<button class="ex-row ${e.hold ? 'hold' : ''}" ${e.hold ? 'disabled' : `data-act="openEx" data-i="${i}"`}>${dot}<span class="nm">${esc(e.name)}${tags}</span><span class="sm">${esc(sm)}</span></button>`;
 }
 function openCard(s, e, i, g) {
@@ -404,7 +413,16 @@ function openCard(s, e, i, g) {
       ${editing ? '' : `<button class="btn small primary" data-act="wSave" data-i="${i}" data-keep="1">From now on</button>`}
       <button class="btn small" data-act="wCancel">Cancel</button></div>`;
   }
-  const sets = e.sets.map((st, k) => setCard(s, e, i, st, k)).join('');
+  const sets = e.sets.map((st, k) => setCard(s, e, i, st, k, lt)).join('');
+  const pn = prevNote(e.exId, s.id);
+  const prevNoteHtml = pn ? `<div class="prevnote">✎ Note from ${shortDate(pn.date)}: ${esc(pn.note)}</div>` : '';
+  const lastReq = entryRequired(e).slice(-1)[0];
+  let noteHtml;
+  if (ui.noteEdit === i) noteHtml = `<span class="noteedit"><span class="ni">✎</span><input type="text" id="noteIn" maxlength="300" value="${esc(e.note || '')}" placeholder="A short note, e.g. lower back not happy on set 1">
+      <button class="btn small primary" data-act="noteSave" data-i="${i}">Save</button><button class="btn small" data-act="noteCancel">Cancel</button></span>`;
+  else if (e.note && !s.imported) noteHtml = `<button class="notebtn has" data-act="noteEdit" data-i="${i}" title="Change the note">✎ ${esc(e.note)}</button>`;
+  else noteHtml = `<button class="notebtn" data-act="noteEdit" data-i="${i}">✎ Add a note</button>`;
+  const extraLine = `<div class="addline">${lastReq ? `<button class="addset" data-act="addSet" data-i="${i}">+ Add another set${lastReq.t != null ? ` (target ${lastReq.t})` : ''}</button>` : ''}${noteHtml}</div>`;
   let foot = '';
   if (entryRequired(e).every(x => x.st)) {
     const eff = !g.between ? `<span class="muted">How did it feel?</span><span class="effort row">${EFFORTS.map(([k, l]) =>
@@ -414,18 +432,27 @@ function openCard(s, e, i, g) {
   return `<div class="ex-open" data-card="${i}">
     <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}${photoTag(exById(e.exId))}</div>
       ${e.hint ? `<div class="hint">${esc(e.hint)}</div>` : ''}
-      ${lastLine ? `<div class="last">${lastLine}</div>` : '<div class="last">No earlier record yet</div>'}</div>
+      ${lastLine ? `<div class="last">${lastLine}</div>` : '<div class="last">No earlier record yet</div>'}${prevNoteHtml}</div>
       <div class="row">${e.optional ? `<button class="btn small" data-act="notToday" data-i="${i}">Not today</button>` : ''}${load}
       <button class="btn small" data-act="fold" title="Close">✕</button></div></div>
-    ${wpop}<div class="sets">${sets}</div>${foot}</div>`;
+    ${wpop}<div class="sets">${sets}</div>${extraLine}${foot}</div>`;
 }
 function springsHtml(on, attrs, ro) {
-  return `<span class="springs ${ro ? 'ro' : ''}"><span class="lbl">springs</span>${[4, 3, 2, 1].map(n =>
+  return `<span class="springs ${ro ? 'ro' : ''}"><span class="lbl">springs</span>${[1, 2, 3, 4].map(n =>
     `<button class="spring ${on.includes(n) ? 'on' : ''}" ${ro ? 'tabindex="-1"' : `${attrs} data-n="${n}"`}>${n}</button>`).join('')}</span>`;
 }
-function setCard(s, e, i, st, k) {
+function setCard(s, e, i, st, k, lt) {
   const n = entryRequired(e).length;
-  const title = st.b ? 'Bonus set' : `Set ${k + 1}${st.t != null ? ' · target ' + st.t : ''}`;
+  const title = st.b ? 'Bonus set' : `Set ${k + 1}${st.t != null ? ' · target ' + st.t : ''}${st.x ? '<span class="xtag">extra</span>' : ''}`;
+  let lastSet = '';
+  if (lt) {
+    const prevSets = lt.entry.sets.filter(x => !!x.b === !!st.b);
+    const idx = st.b ? 0 : e.sets.filter(x => !x.b).indexOf(st);
+    const ps = prevSets[idx];
+    if (ps && ps.st) lastSet = `<div class="lastset">last time <b>${ps.st === 'done' ? esc(setText(ps, lt.entry.sides)) : ps.st === 'skip' ? 'skipped' : 'pain'}</b></div>`;
+  }
+  const eachSide = e.sides !== 'lr' && exPerSide(exById(e.exId)) ? '<span class="eachside">each side</span>' : '';
+  const xBtn = st.x ? `<button class="xrm" data-act="removeSet" data-i="${i}" data-k="${k}" title="Remove this extra set">✕</button>` : '';
   const sm = ui.skipMenu;
   let body;
   if (st.st === 'skip' || st.st === 'pain') {
@@ -444,17 +471,17 @@ function setCard(s, e, i, st, k) {
       const cls = st.st === 'done' || val != null ? valClass(val, st.t, s.easy) : '';
       return `<div class="box">${e.sides === 'lr' ? `<span class="lr">${side === 'v' ? 'L' : 'R'}</span>` : ''}
         <input class="${cls}" inputmode="numeric" data-in="${i}:${k}:${side}" value="${val ?? ''}" placeholder="${st.t ?? ''}" aria-label="Set ${k + 1} ${side}">
-        <span class="pm"><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="-1">−</button><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="1">+</button></span></div>`;
+        <span class="pm"><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="-1">−</button><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="1">+</button></span>${eachSide}</div>`;
     };
     body = `<div class="boxes">${box('v', st.v)}${e.sides === 'lr' ? box('r', st.r) : ''}</div>
       <button class="done-btn ${st.st === 'done' ? 'on' : ''}" data-act="setDone" data-i="${i}" data-k="${k}">${st.st === 'done' ? '✓ Done' : st.b ? 'Tick if done' : 'Tick when done'}</button>
       ${st.b ? '' : `<button class="skiplink" data-act="skipMenu" data-i="${i}" data-k="${k}">··· skip / pain</button>`}`;
   }
-  return `<div class="set ${st.b ? 'bonus' : ''}"><div class="st">${title}</div>${body}</div>`;
+  return `<div class="set ${st.b ? 'bonus' : ''} ${st.x ? 'extra' : ''}">${xBtn}<div class="st">${title}</div>${lastSet}${body}</div>`;
 }
 
 function moveNext(s, from) {
-  ui.skipMenu = null; ui.wEdit = null;
+  ui.skipMenu = null; ui.wEdit = null; ui.noteEdit = null;
   const n = s.entries.length;
   for (let d = 1; d <= n; d++) {
     const j = (from + d) % n;
@@ -472,7 +499,7 @@ function afterSetChange(s, i) {
 }
 
 /* ================= Timer + soft beep ================= */
-const timer = { end: 0, id: null };
+const timer = { end: 0, total: 0, id: null, raf: 0, wind: 0, ringing: false, beepId: null, closing: 0 };
 let actx = null;
 function audio() { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); return actx; }
 function softBeep() {
@@ -489,20 +516,89 @@ function softBeep() {
     o.connect(gn).connect(a.destination); o.start(t0); o.stop(t0 + 0.36);
   });
 }
-function startTimer(sec) { audio(); timer.end = Date.now() + sec * 1000; clearInterval(timer.id); timer.id = setInterval(tickTimer, 250); tickTimer(); }
-function stopTimer() { clearInterval(timer.id); timer.id = null; timer.end = 0; tickTimer(); }
-function tickTimer() {
-  const slot = document.getElementById('timerSlot');
-  if (!timer.end) { if (slot) slot.innerHTML = ''; return; }
-  const left = Math.max(0, Math.ceil((timer.end - Date.now()) / 1000));
-  if (slot) slot.innerHTML = `<span class="timer-run">⏱ ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}<button class="stop" data-act="stopTimer" title="Stop">■</button></span>`;
-  if (left <= 0) {
-    clearInterval(timer.id); timer.id = null; timer.end = 0;
-    if (slot) slot.innerHTML = '';
-    softBeep();
-    modal(`<h2>Rest over</h2><p class="muted">Time for the next set.</p><div class="actions"><button class="btn primary" data-act="closeModal">OK</button></div>`);
-    setTimeout(() => { if ($('#modal').innerHTML.includes('Rest over')) closeModal(); }, 10000);
+/* Version 4: big red ring in a side panel. Opens with fade + grow, then the ring winds up; closes in reverse. */
+const RING_R = 172, RING_C = 2 * Math.PI * RING_R;
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : (x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const OPEN_MS = 650, WIND_DELAY = 550, WIND_MS = 650;
+function mmss(sec) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
+function timerPanelHtml() {
+  return `<div class="tp-lbl">REST · ${Math.round(timer.total / 60)} MIN</div>
+    <div class="tp-ring"><svg viewBox="0 0 370 370" aria-hidden="true">
+      <circle cx="185" cy="185" r="${RING_R}" class="tp-track"/>
+      <circle cx="185" cy="185" r="${RING_R}" class="tp-arc" id="tpArc" stroke-dasharray="${RING_C}" stroke-dashoffset="${RING_C}" transform="rotate(-90 185 185)"/></svg>
+      <div class="tp-num" id="tpNum">${mmss(Math.round(timer.total))}</div></div>
+    <button class="tp-stop" data-act="stopTimer">■ Stop</button>`;
+}
+function startTimer(sec) {
+  audio();
+  stopRinging();
+  const p = $('#tpanel');
+  timer.total = sec; timer.end = Date.now() + sec * 1000; timer.wind = Date.now(); timer.closing = 0;
+  const wasOpen = document.body.classList.contains('timer-on') && !p.hidden;
+  p.innerHTML = timerPanelHtml();
+  if (!wasOpen) {
+    p.hidden = false; p.classList.remove('open');
+    void p.offsetWidth;            // let the browser see the closed state first, so the opening animates
+    p.classList.add('open'); document.body.classList.add('timer-on');
+  } else timer.wind = Date.now() - WIND_DELAY;   // already open: just wind the ring up again
+  clearInterval(timer.id); timer.id = setInterval(tickTimer, 250);
+  cancelAnimationFrame(timer.raf); timer.raf = requestAnimationFrame(drawTimer);
+  tickTimer();
+}
+function drawTimer() {
+  const arc = $('#tpArc'), num = $('#tpNum');
+  if (!arc) return;
+  const now = Date.now();
+  let frac;
+  if (timer.closing) frac = timer.closeFrom * (1 - ease((now - timer.closing) / 400));
+  else {
+    frac = timer.end ? Math.max(0, (timer.end - now) / (timer.total * 1000)) : 0;
+    if (!reduceMotion()) frac *= ease((now - timer.wind - WIND_DELAY) / WIND_MS);
+    if (num && timer.end) num.textContent = mmss(Math.max(0, Math.ceil((timer.end - now) / 1000)));
   }
+  arc.setAttribute('stroke-dashoffset', RING_C * (1 - frac));
+  if (timer.end || timer.closing) timer.raf = requestAnimationFrame(drawTimer);
+}
+function closePanel(instant) {
+  const p = $('#tpanel');
+  cancelAnimationFrame(timer.raf);
+  if (instant || reduceMotion() || p.hidden) {
+    p.classList.remove('open'); document.body.classList.remove('timer-on'); p.hidden = true; p.innerHTML = ''; timer.closing = 0; return;
+  }
+  const arc = $('#tpArc');
+  timer.closeFrom = arc ? 1 - Number(arc.getAttribute('stroke-dashoffset')) / RING_C : 0;
+  timer.closing = Date.now(); timer.raf = requestAnimationFrame(drawTimer);
+  setTimeout(() => {
+    if (!timer.closing) return;
+    p.classList.remove('open'); document.body.classList.remove('timer-on');
+    setTimeout(() => { if (!p.classList.contains('open')) { p.hidden = true; p.innerHTML = ''; timer.closing = 0; } }, OPEN_MS);
+  }, 350);
+}
+function stopTimer(instant) {
+  clearInterval(timer.id); timer.id = null; timer.end = 0;
+  stopRinging();
+  closePanel(instant);
+}
+function stopRinging() {
+  clearInterval(timer.beepId); timer.beepId = null; timer.ringing = false;
+  const d = $('#tdone'); if (d) { d.hidden = true; d.innerHTML = ''; }
+}
+function tickTimer() {
+  if (!timer.end) return;
+  const left = Math.max(0, Math.ceil((timer.end - Date.now()) / 1000));
+  if (left > 0) return;
+  clearInterval(timer.id); timer.id = null; timer.end = 0;
+  const num = $('#tpNum'); if (num) num.textContent = '0:00';
+  timer.ringing = true;
+  const d = $('#tdone');
+  d.innerHTML = `<div class="td-ring">0:00</div><div class="td-title">Rest over</div>
+    <div class="td-sub">🔔 Beeping until you press Reset</div>
+    <button class="td-reset" data-act="resetTimer">RESET</button>`;
+  d.hidden = false;
+  softBeep();
+  clearInterval(timer.beepId); timer.beepId = setInterval(softBeep, 2000);
+  setTimeout(() => { const b = $('.td-reset'); if (b) b.focus(); }, 50);
 }
 
 /* ================= Finish + suggestions ================= */
@@ -525,7 +621,7 @@ function finishWorkout() {
   s.finishedAt = Date.now(); s.updated = nowISO();
   db.sessions.push(s);
   db.current = null;
-  stopTimer();
+  stopTimer(true);
   const g = groupById(s.groupId);
   if (g && g.variations.some(v => v.id === s.variationId)) g.lastVariation = s.variationId;
   save();
@@ -544,7 +640,11 @@ function finishWorkout() {
   }).join('');
   ui.page = 'today'; ui.open = -1;
   render();
-  modal(`<h2>Well done</h2><p>${esc(s.groupName)} saved: ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}.</p>
+  const reps = sessionReps(s);
+  const prevS = liveSessions().filter(x => x.id !== s.id && x.groupId === s.groupId).sort(sessionSort).pop();
+  const totalBox = `<div class="sess-total" style="--gc:${g ? g.color : '#a371f7'}"><div class="lbl">TOTAL REPS THIS SESSION</div><div class="num">${reps}</div>
+    ${prevS ? `<div class="muted prev">last ${esc(prevS.groupName)} (${shortDate(prevS.date)}): ${sessionReps(prevS)}</div>` : ''}</div>`;
+  modal(`<h2>Well done</h2><p>${esc(s.groupName)} saved: ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}.</p>${totalBox}
     ${sh ? `<h3 style="margin:14px 0 4px">Suggestions</h3><p class="muted" style="margin:0">Nothing changes unless you click.</p>${sh}` : ''}
     <div class="actions"><button class="btn primary" data-act="closeModal">Done</button></div>`);
 }
@@ -827,14 +927,14 @@ function renderHistoryDetail() {
         return `<span class="vchip ${x.st === 'pain' ? 'v-red' : 'v-soft'}">${x.st === 'skip' ? 'Skipped' : 'Pain'}${why ? ' · ' + why : ''}</span>`;
       }
       if (x.v == null) return `<span class="vchip v-soft">–</span>`;
-      const lab = x.b ? '<small>bonus</small>' : x.t != null ? `<small>/${x.t}</small>` : '';
+      const lab = (x.b ? '<small>bonus</small>' : x.t != null ? `<small>/${x.t}</small>` : '') + (x.x ? ' <small class="xsmall">extra</small>' : '');
       if (e.sides === 'lr' && x.r != null) return `<span class="vchip"><small>L</small><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> <small>R</small><span class="${valClass(x.r, x.t, s.easy)}">${fmtNum(x.r)}</span> ${lab}</span>`;
       return `<span class="vchip"><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> ${lab}</span>`;
     }).join('');
     const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true) : `<span class="muted">${esc(loadText(e))}</span>`;
     const eff = e.effort ? `<span class="tag">${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1]}</span>` : '';
     return `<div class="entry"><div class="row"><b>${esc(e.name)}</b>${eff}<span class="spacer"></span>${load}</div>
-      <div class="chips">${chips}</div>${e.note ? `<div class="xlnote">Excel note: ${esc(e.note)}</div>` : ''}</div>`;
+      <div class="chips">${chips}</div>${e.note ? (s.imported ? `<div class="xlnote">Excel note: ${esc(e.note)}</div>` : `<div class="unote">✎ ${esc(e.note)}</div>`) : ''}</div>`;
   }).join('');
   return `<div class="page hdetail" style="--gc:${g ? g.color : '#888'}"><button class="btn small" data-act="hBack">‹ All sessions</button>
     <div class="row" style="margin-top:14px"><div><h1 style="color:${g ? g.color : 'inherit'}">${esc(s.groupName)}</h1>
@@ -879,7 +979,7 @@ function editPanel(g, v) {
     name: ex.name, hint: ex.hint || '', measure: ex.measure, sides: ex.sides, perSide: !!ex.perSide, springs: it.springs || [] }));
   const shared = db.groups.flatMap(gg => gg.variations.filter(vv => vv !== v && vv.items.some(x => x.exId === ex.id)).map(vv => `${gg.short || gg.name} (${vv.name})`));
   const load = d.measure === 'kg' ? `<div class="field"><label>Weight (kg)</label><input type="number" step="0.5" min="0" data-d="weight" value="${d.weight ?? ''}"></div>`
-    : d.measure === 'springs' ? `<div class="field"><label>Springs (numbered right to left)</label>${springsHtml(d.springs, 'data-act="dSpring"')}</div>` : '';
+    : d.measure === 'springs' ? `<div class="field"><label>Springs</label>${springsHtml(d.springs, 'data-act="dSpring"')}</div>` : '';
   return `<div class="card">
     <div class="field"><label>Name</label><input type="text" data-d="name" value="${esc(d.name)}"></div>
     <div class="field"><label>Hint under the name</label><input type="text" data-d="hint" value="${esc(d.hint)}" placeholder="e.g. slow descent"></div>
@@ -1329,7 +1429,7 @@ function exportXlsx() {
   const max = Math.max(4, ...liveSessions().flatMap(s => s.entries.map(e => e.sets.length)));
   const head = ['Date', 'Group', 'Variation', 'Readiness', 'Easy day', 'Exercise', 'Weight', 'Springs', 'Targets'];
   for (let i = 1; i <= max; i++) head.push(`Set ${i}`);
-  head.push('Reasons', 'Effort', 'Status', 'Excel note');
+  head.push('Reasons', 'Effort', 'Status', 'Note');
   const rows = [head];
   for (const s of liveSessions().sort(sessionSort)) {
     for (const e of s.entries) {
@@ -1395,11 +1495,34 @@ const A = {
     db.groups = [mk('core', 'Core-Abs', 'Core-Abs', SWATCHES[0], true, 1), mk('ub', 'Upper Body', 'Upper Body', SWATCHES[1], false, 2), mk('legs', 'Legs + Upper Body', 'Legs + UB', SWATCHES[2], false, 3)];
     save(); go('exercises');
   },
-  openEx(b) { ui.open = Number(b.dataset.i); ui.skipMenu = null; ui.wEdit = null; render(); },
-  fold() { ui.open = -1; ui.skipMenu = null; ui.wEdit = null; render(); },
+  openEx(b) { ui.open = Number(b.dataset.i); ui.skipMenu = null; ui.wEdit = null; ui.noteEdit = null; render(); },
+  fold() { ui.open = -1; ui.skipMenu = null; ui.wEdit = null; ui.noteEdit = null; render(); },
   toggleEasy() { const s = W(); s.easy = !s.easy; touch(s); render(); },
   timer(b) { startTimer(Number(b.dataset.sec)); },
   stopTimer() { stopTimer(); },
+  resetTimer() { stopTimer(); },
+  addSet(b) {
+    const s = W(), i = Number(b.dataset.i), e = s.entries[i];
+    const req = entryRequired(e), last = req[req.length - 1];
+    const ns = { t: last ? last.t : null, v: null, r: null, st: null, why: null, x: true };
+    const bi = e.sets.findIndex(x => x.b);
+    if (bi >= 0) e.sets.splice(bi, 0, ns); else e.sets.push(ns);
+    ui.open = i; touch(s); render();
+  },
+  removeSet(b) {
+    const s = W(), i = Number(b.dataset.i), k = Number(b.dataset.k), e = s.entries[i];
+    const st = e.sets[k]; if (!st || !st.x) return;
+    e.sets.splice(k, 1); touch(s); render();
+    toast('Extra set removed', () => { e.sets.splice(k, 0, st); touch(s); ui.open = i; render(); });
+  },
+  noteEdit(b) { ui.noteEdit = Number(b.dataset.i); render(); setTimeout(() => { const n = $('#noteIn'); if (n) { n.focus(); n.select(); } }, 20); },
+  noteCancel() { ui.noteEdit = null; render(); },
+  noteSave(b) {
+    const s = W(), i = b ? Number(b.dataset.i) : ui.noteEdit, e = s.entries[i];
+    const v = ($('#noteIn') || {}).value; e.note = (v || '').trim() || undefined;
+    if (!e.note) delete e.note;
+    ui.noteEdit = null; touch(s); render();
+  },
   pm(b) {
     const s = W(), e = s.entries[b.dataset.i], st = e.sets[b.dataset.k], side = b.dataset.side;
     const cur = st[side] ?? st.t ?? 0;
@@ -1457,7 +1580,7 @@ const A = {
     if (left) ask('Finish now?', `${left} exercise${left > 1 ? 's are' : ' is'} not recorded yet. They will be saved as not done.`, 'Finish anyway', finishWorkout);
     else finishWorkout();
   },
-  cancelWorkout() { ask('Cancel this workout?', 'Nothing from this workout will be saved.', 'Cancel workout', () => { db.current = null; stopTimer(); save(); go('today'); }, true); },
+  cancelWorkout() { ask('Cancel this workout?', 'Nothing from this workout will be saved.', 'Cancel workout', () => { db.current = null; stopTimer(true); save(); go('today'); }, true); },
   applySugg(b) {
     const g = groupById(b.dataset.g), v = g.variations.find(x => x.id === b.dataset.v), it = v.items.find(x => x.exId === b.dataset.ex), ex = exById(it.exId);
     const base = { groupId: g.id, variationId: v.id, exId: ex.id, name: ex.name };
@@ -1654,6 +1777,7 @@ document.addEventListener('input', ev => {
 });
 document.addEventListener('change', ev => { if (ev.target.id === 'vol') softBeep(); });
 document.addEventListener('keydown', ev => {
+  if (timer.ringing && (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); stopTimer(); return; }
   if (ev.key === 'Escape' && !$('#modal').hidden) { closeModal(); return; }
   const t = ev.target;
   if (ev.key === 'Enter' && t.dataset && t.dataset.in) {
@@ -1662,6 +1786,7 @@ document.addEventListener('keydown', ev => {
     if (btn && !btn.classList.contains('on')) btn.click();
   }
   if (ev.key === 'Enter' && t.id === 'p2') A.askOk();
+  if (t.id === 'noteIn') { if (ev.key === 'Enter') A.noteSave(); else if (ev.key === 'Escape') A.noteCancel(); }
 });
 /* drag to reorder (Exercises page) */
 let dragId = null;
