@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -763,7 +763,11 @@ function prompt2(title, label, value, fn) {
 /* ================= actions ================= */
 const A = {
   closeModal, undo() { if (undoFn) { undoFn(); undoFn = null; $('#toast').hidden = true; } },
-  askOk() { const f = ui.askFn; ui.askFn = null; closeModal(); if (f) f(); },
+  askOk() {
+    // read the box's fields before clearing it (fixes Add exercise, New variation, Rename, New group)
+    const f = ui.askFn; ui.askFn = null; const m = $('#modal'); m.hidden = true;
+    try { if (f) f(); } finally { if (m.hidden) m.innerHTML = ''; }
+  },
   start(b) { startFlow(b.dataset.g); },
   pickGroup(b) { startFlow(b.dataset.g); },
   switchVar(b) {
