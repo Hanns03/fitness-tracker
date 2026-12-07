@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -1133,7 +1133,7 @@ async function syncNow(manual, hidden) {
   SYNC.busy = true; SYNC.last = Date.now();
   if (!hidden) syncState('syncing');
   const push = collectPush(cfg);
-  const body = { action: 'sync', key: cfg.key, since: cfg.cursor || 0, records: push.map(p => ({ kind: p.kind, rec: p.rec })) };
+  const body = { action: 'sync', key: cfg.key, since: cfg.cursor || 0, tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), records: push.map(p => ({ kind: p.kind, rec: p.rec })) };
   const res = await callSync(cfg.url, body, hidden && JSON.stringify(body).length < 60000);
   SYNC.busy = false;
   if (syncCfg() !== cfg) return;
@@ -1158,6 +1158,8 @@ async function syncNow(manual, hidden) {
       changed++;
     }
     cfg.cursor = Number(res.cursor) || cfg.cursor; cfg.last = Date.now();
+    const calBefore = JSON.stringify(cfg.cal || null); cfg.cal = res.cal || null;
+    if (ui.page === 'settings' && JSON.stringify(cfg.cal) !== calBefore && !changed) { const el = $('#calLine'); if (el) el.outerHTML = calLine(); }
     await IDB.set('db', db).catch(() => {});
     syncState('ok');
     if (changed) safeRender();
@@ -1207,7 +1209,7 @@ async function connectSync(text) {
   const key = p.key || randomKey();
   const res = await callSync(p.url, { action: 'claim', key });
   if (!res.ok) {
-    if (res.error === 'badkey' && !p.key) return 'Sync is already set up from another computer, or this is a different app\'s script. On the computer that is syncing, go to Settings and copy the sync code, then paste it here instead.';
+    if (res.error === 'badkey' && !p.key) return 'This Google link was already used by your first computer, so this one needs the sync code instead. On the computer that is syncing, go to Settings and click Copy sync code for another computer (it starts with FT~), then paste that here.';
     if (res.error === 'badkey') return "That sync code doesn't match Google any more. Copy a fresh one on a computer that is syncing (Settings, Sync with Google Sheet).";
     if (res.error === 'network' || res.error === 'offline') return "Google didn't answer. Check you're online, and in Apps Script check Deploy > Manage deployments: Execute as Me, and Who has access Anyone (not Anyone with a Google account).";
     return syncErrorText(res.error);
@@ -1238,6 +1240,16 @@ async function syncConnectClick() {
   closeModal(); render();
   toast('Sync is on. Your data is kept in your Google Sheet.');
 }
+function calLine() {
+  const c = (syncCfg() || {}).cal;
+  let t;
+  if (!c) t = '<span class="muted">Google Calendar: needs the version 2 script (see the guide). Until then there is no calendar entry.</span>';
+  else if (c.error) t = `<span class="sync-err-text">Google Calendar: ${esc(c.error)}. In Apps Script, run dailyCalendar once and allow Calendar access.</span>`;
+  else if (c.off) t = '<span class="muted">Google Calendar entry is off (run calendarOn in Apps Script to start it again).</span>';
+  else if (c.none) t = '<span class="muted">Google Calendar: nothing up next yet.</span>';
+  else t = `<span>📅 Google Calendar: <b>${esc(c.title)}</b> on ${esc(fmtDate(c.day))}. It moves by itself.</span>`;
+  return `<p id="calLine" style="margin:0 0 12px">${t}</p>`;
+}
 function syncCard() {
   const cfg = syncCfg();
   if (!cfg) return `<div class="card set-sec"><h3>Sync with Google Sheet</h3>
@@ -1246,6 +1258,7 @@ function syncCard() {
   return `<div class="card set-sec"><h3>Sync with Google Sheet</h3>
     ${syncLine()}
     <p class="muted">Every change goes to your Google Sheet within a few seconds. Your other computer picks it up when it opens, and every 30 seconds while open. Photos sync too.</p>
+    ${calLine()}
     <div class="row"><button class="btn primary" data-act="syncNow">Sync now</button><button class="btn" data-act="syncCopy">Copy sync code for another computer</button>
       ${cfg.sheet ? '<button class="btn" data-act="syncSheet">Open the sheet</button>' : ''}<button class="btn danger" data-act="syncStop">Stop syncing here</button></div>
     <p class="muted" style="font-size:13px;margin-bottom:0">Treat the sync code like a password: anyone with it can see and change your data.</p></div>`;
