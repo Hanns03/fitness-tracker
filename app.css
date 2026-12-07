@@ -265,3 +265,19 @@ h2 { font-size: 18px; margin: 26px 0 10px; }
 /* Today: centre the Up next ring in the window (v2.0.1) */
 .main:has(> .today) { display: flex; flex-direction: column; padding-top: 0; padding-bottom: 0; }
 .page.today { flex: 1 0 auto; justify-content: center; padding: 70px 0 40px; margin: 0 auto; width: 100%; }
+
+/* Headings: outline pill (style D, chosen 7 Dec) + fold */
+.hd { --c: #8b93a6; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin: 12px 0 6px; background: none;
+  border: 2px solid var(--c); border-radius: 20px; padding: 6px 12px; font-weight: 700; font-size: 14.5px; color: color-mix(in srgb, var(--c) 75%, var(--text)); }
+[data-theme="light"] .hd { color: color-mix(in srgb, var(--c) 75%, black); }
+.hd:hover { background: color-mix(in srgb, var(--c) 10%, transparent); }
+.hd .chev { width: 14px; font-size: 13px; }
+.hd .t { flex: 1; }
+.hd .cnt { font-size: 12px; border-radius: 10px; padding: 0 8px; background: color-mix(in srgb, var(--c) 25%, transparent); color: var(--text); }
+.plist .hd:first-of-type, .hlist .hd:first-child { margin-top: 4px; }
+.foldtools { display: flex; gap: 6px; margin-bottom: 8px; }
+.foldtools .btn { flex: 1; }
+.page > .foldtools { max-width: 320px; }
+/* Side bar top: icon and name (option 1) */
+.side .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; font-size: 16px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--text); padding: 4px 10px 16px; }
+.side .brand img { width: 32px; height: 32px; border-radius: 8px; }

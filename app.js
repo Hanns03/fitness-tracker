@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '2.0.1';
+const VERSION = '2.1.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -457,6 +457,14 @@ function finishWorkout() {
     <div class="actions"><button class="btn primary" data-act="closeModal">Done</button></div>`);
 }
 
+/* ================= Fold headings (v2.1) ================= */
+function folded(scope, key, def) { const f = (db.settings.fold || {})[scope] || {}; return key in f ? f[key] : !!def; }
+function hd(scope, key, color, title, count, def) {
+  const shut = folded(scope, key, def);
+  return `<button class="hd" style="--c:${color}" data-act="hdFold" data-scope="${scope}" data-key="${esc(key)}" data-def="${def ? 1 : 0}"><span class="chev">${shut ? '▸' : '▾'}</span><span class="t">${esc(title)}</span><span class="cnt">${count}</span></button>`;
+}
+function foldTools(scope) { return `<div class="foldtools"><button class="btn small" data-act="foldAll" data-scope="${scope}" data-v="0">Expand all</button><button class="btn small" data-act="foldAll" data-scope="${scope}" data-v="1">Collapse all</button></div>`; }
+
 /* ================= Progress (version 2) ================= */
 const DAY = 86400000;
 function exPerSide(ex) { return !!(ex && ex.perSide); }
@@ -658,8 +666,9 @@ function renderProgress() {
     const sub = last ? loadText(last.e) || 'body weight' : '';
     return `<button class="prow ${ui.pEx === ex.id ? 'on' : ''}" data-act="pEx" data-ex="${ex.id}"><span><span class="pn">${esc(ex.name)}</span><span class="ps">${esc(sub)}${ui.pEx === ex.id && vd.ch != null ? ' · 4 wk vs 4 wk before' : ''}</span></span><span class="vd vd-${vd.k}">${vd.txt}</span></button>`;
   };
-  let list = sections.map(sec => `<div class="psec">${esc(sec.g.name)}${sec.g.between ? ' · maintain' : ''}</div>${sec.items.map(i => row(i.ex, sec.g.between, i.it)).join('')}`).join('');
-  if (rest.length) list += `<button class="btn small" style="margin:12px 0 4px" data-act="pRest">${ui.pRest ? '▾' : '▸'} On hold and retired (${rest.length})</button>${ui.pRest ? rest.map(e => row(e, false)).join('') : ''}`;
+  let list = foldTools('progress') + sections.map(sec => hd('progress', sec.g.id, sec.g.color, sec.g.name + (sec.g.between ? ' · maintain' : ''), sec.items.length, false)
+    + (folded('progress', sec.g.id, false) ? '' : sec.items.map(i => row(i.ex, sec.g.between, i.it)).join(''))).join('');
+  if (rest.length) list += hd('progress', 'rest', '#8b93a6', 'On hold and retired', rest.length, true) + (folded('progress', 'rest', true) ? '' : rest.map(e => row(e, false)).join(''));
   const ex = exById(ui.pEx);
   const sec = sections.find(x => x.items.some(i => i.ex.id === ex.id));
   const inBetween = !!(sec && sec.g.between), selIt = sec && sec.items.find(i => i.ex.id === ex.id).it;
@@ -693,10 +702,13 @@ function renderHistory() {
     `<button class="fpill ${ui.hFilter === g.id ? 'on' : ''}" style="--c:${g.color}" data-act="hFilter" data-g="${g.id}">${esc(g.short || g.name)}</button>`).join('')}
     <span class="spacer"></span><button class="btn small" data-act="exportXlsx">Export to Excel</button></div>`;
   const ss = liveSessions().filter(s => ui.hFilter === 'all' || s.groupId === ui.hFilter).sort(sessionSort).reverse();
-  let lastM = '', rows = '';
+  let lastM = '', rows = '', mi = -1;
+  const perMonth = {};
+  for (const x of ss) { const d = parseISO(x.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; perMonth[m] = (perMonth[m] || 0) + 1; }
   for (const s of ss) {
     const d = parseISO(s.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
-    if (m !== lastM) { rows += `<div class="month">${m}</div>`; lastM = m; }
+    if (m !== lastM) { mi++; rows += hd('history', m, '#8b93a6', m, perMonth[m], mi >= 2); lastM = m; }
+    if (folded('history', m, mi >= 2)) continue;
     const g = groupById(s.groupId);
     const c = sessionCounts(s);
     rows += `<button class="hrow" style="--c:${g ? g.color : '#888'}" data-act="hOpen" data-id="${s.id}"><span class="bar"></span>
@@ -704,7 +716,7 @@ function renderHistory() {
       <span><span>${esc(s.groupName)}</span> <span class="g">· ${esc(s.variationName)}${s.readiness ? ` · ready ${s.readiness}/5` : ''}</span>${s.easy ? '<span class="tag easy">Easy day</span>' : ''}${s.imported ? '<span class="tag xl">from Excel</span>' : ''}</span>
       <span class="n">${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}</span></button>`;
   }
-  return `<div class="page"><h1>History</h1><p class="sub">${ss.length} sessions</p>${filt}<div class="hlist">${rows || '<div class="muted">Nothing yet.</div>'}</div></div>`;
+  return `<div class="page"><h1>History</h1><p class="sub">${ss.length} sessions</p>${filt}${ss.length ? foldTools('history') : ''}<div class="hlist">${rows || '<div class="muted">Nothing yet.</div>'}</div></div>`;
 }
 function renderHistoryDetail() {
   const s = db.sessions.find(x => x.id === ui.hOpen);
@@ -1082,7 +1094,15 @@ const A = {
   },
   // progress
   pEx(b) { ui.pEx = b.dataset.ex; render(); },
-  pRest() { ui.pRest = !ui.pRest; render(); },
+  hdFold(b) {
+    const f = db.settings.fold = db.settings.fold || {}; const sc = f[b.dataset.scope] = f[b.dataset.scope] || {};
+    sc[b.dataset.key] = !folded(b.dataset.scope, b.dataset.key, b.dataset.def === '1'); flush(); render();
+  },
+  foldAll(b) {
+    const f = db.settings.fold = db.settings.fold || {}; const sc = f[b.dataset.scope] = {};
+    document.querySelectorAll(`.hd[data-scope="${b.dataset.scope}"]`).forEach(h => { sc[h.dataset.key] = b.dataset.v === '1'; });
+    flush(); render();
+  },
   pLR() { ui.pLR = !ui.pLR; render(); },
   pOpenSession(b) { ui.hOpen = b.dataset.id; ui.page = 'history'; render(); $('#main').scrollTop = 0; },
   // history
