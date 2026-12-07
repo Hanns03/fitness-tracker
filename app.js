@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -897,17 +897,34 @@ function mergeIn(data) {
   for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
   return n;
 }
+function readFileText(f) {
+  // FileReader works in every browser, including older Safari on a Mac.
+  return new Promise((ok, bad) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result || ''));
+    r.onerror = () => bad(new Error('The file could not be read. If it is in OneDrive, make sure it has finished downloading to this computer (right-click it and choose "Always keep on this device"), then try again.'));
+    r.readAsText(f);
+  });
+}
 function pickRestore() {
+  // Safari only reports the chosen file if the picker is part of the page, so add it, then tidy up.
+  document.querySelectorAll('input.restore-pick').forEach(x => x.remove());
   const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = '.json,application/json';
-  inp.onchange = async () => {
-    const f = inp.files[0]; if (!f) return;
+  inp.type = 'file'; inp.className = 'restore-pick'; inp.hidden = true;
+  document.body.appendChild(inp);
+  inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0]; inp.remove(); if (!f) return;
     try {
-      const n = mergeIn(JSON.parse(await f.text()));
+      let text = await readFileText(f);
+      text = text.replace(/^\uFEFF/, '').trim();
+      if (!text) throw new Error('The file is empty. If it is in OneDrive, it may not have finished downloading yet.');
+      let data;
+      try { data = JSON.parse(text); } catch (e) { throw new Error(`"${f.name}" is not a Fitness Tracker backup. Choose a file that ends in .json, such as fitness-backup-2026-12-07.json or fitness-data.json.`); }
+      const n = mergeIn(data);
       await flush(); render();
       modal(`<h2>Loaded</h2><p>${n.sessions} sessions, ${n.exercises} exercises and ${n.groups} groups added or updated. Nothing was deleted.</p><div class="actions"><button class="btn primary" data-act="closeModal">OK</button></div>`);
     } catch (e) { modal(`<h2>Could not load that file</h2><p class="muted">${esc(e.message)}</p><div class="actions"><button class="btn" data-act="closeModal">OK</button></div>`); }
-  };
+  });
   inp.click();
 }
 
