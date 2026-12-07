@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '1.0.2';
+const VERSION = '2.0.1';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -457,10 +457,232 @@ function finishWorkout() {
     <div class="actions"><button class="btn primary" data-act="closeModal">Done</button></div>`);
 }
 
-/* ================= Progress (v2) ================= */
+/* ================= Progress (version 2) ================= */
+const DAY = 86400000;
+function exPerSide(ex) { return !!(ex && ex.perSide); }
+/* reps in one entry: L and R both count; a one-number "per side" exercise counts twice;
+   old Excel entries of an L and R exercise have one number = each arm, so they count twice too */
+function entryReps(e, ex) {
+  let n = 0, L = 0, R = 0;
+  for (const s of e.sets) {
+    if (s.st !== 'done' || s.v == null) continue;
+    if (ex && ex.sides === 'lr') { const r = s.r ?? s.v; n += s.v + r; L += s.v; R += r; }
+    else n += s.v * (exPerSide(ex) ? 2 : 1);
+  }
+  return { n, L, R };
+}
+function entryWork(e, ex) {
+  const r = entryReps(e, ex);
+  const k = e.measure === 'kg' && e.weight ? e.weight : 1;
+  return { work: r.n * k, L: r.L * k, R: r.R * k, reps: r.n };
+}
+function seriesFor(exId) {
+  const ex = exById(exId);
+  const out = [];
+  for (const s of liveSessions().sort(sessionSort)) {
+    const e = s.entries.find(x => x.exId === exId && !x.replaced && !x.notToday && !x.hold);
+    if (!e || !e.sets.some(x => x.st === 'done')) continue;
+    const w = entryWork(e, ex);
+    if (!w.work) continue;
+    const lr = ex && ex.sides === 'lr' && e.sets.some(x => x.st === 'done' && x.r != null);
+    out.push({ date: s.date, t: parseISO(s.date).getTime(), sid: s.id, groupId: s.groupId, easy: s.easy, e, lr, ...w });
+  }
+  return out;
+}
+function verdict(ser, maintain, planWork) {
+  const now = parseISO(isoDate()).getTime();
+  const hard = ser.filter(p => !p.easy); // easy days never count against you
+  const a = hard.filter(p => p.t > now - 28 * DAY), b = hard.filter(p => p.t <= now - 28 * DAY && p.t > now - 56 * DAY);
+  if (!ser.length) return { k: 'none', txt: 'no data yet' };
+  if (!a.length) return { k: 'none', txt: 'not done lately' };
+  if (!b.length) return hard.some(p => p.t <= now - 56 * DAY) ? { k: 'new', txt: 'back again' } : { k: 'new', txt: 'new' };
+  const avg = l => { const v = l.map(p => p.work).sort((x, y) => x - y), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; }; // middle value, so one bad day does not swing it
+  const ch = (avg(a) - avg(b)) / avg(b);
+  // Core-Abs: holding = not more than 5% below last month, or still at today's targets
+  if (maintain) return ch >= -0.05 || (planWork && avg(a) >= planWork * 0.97) ? { k: 'hold', txt: '✓ holding', ch } : { k: 'down', txt: '↘ slipping', ch };
+  if (ch > 0.05) return { k: 'up', txt: '↗ up', ch };
+  if (ch < -0.15) return { k: 'down', txt: '↘ down', ch };
+  if (ch < -0.05) return { k: 'down', txt: '↘ down a little', ch };
+  return { k: 'steady', txt: '→ steady', ch };
+}
+function progressList() {
+  const seen = new Set(), sections = [];
+  for (const g of groupsSorted().sort((a, b) => (a.between ? 1 : 0) - (b.between ? 1 : 0))) {
+    const v = curVar(g);
+    const items = visibleItems(v).filter(it => !it.hold && !seen.has(it.exId));
+    items.forEach(it => seen.add(it.exId));
+    if (items.length) sections.push({ g, items: items.map(it => ({ ex: exById(it.exId), it })) });
+  }
+  const withData = new Set(liveSessions().flatMap(s => s.entries.map(e => e.exId)));
+  const rest = db.exercises.filter(e => !seen.has(e.id) && withData.has(e.id)).sort((a, b) => a.name.localeCompare(b.name));
+  return { sections, rest };
+}
+function niceMax(m) { if (m <= 0) return 10; const p = Math.pow(10, Math.floor(Math.log10(m))); for (const k of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (k * p >= m) return k * p; return 10 * p; }
+function markersFor(ser, exId) {
+  const out = [];
+  for (let i = 1; i < ser.length; i++) {
+    const a = ser[i - 1].e, b = ser[i].e;
+    if (a.measure === 'kg' && b.measure === 'kg' && a.weight != null && b.weight != null && a.weight !== b.weight)
+      out.push({ t: ser[i].t, date: ser[i].date, txt: `${fmtNum(a.weight)} kg to ${fmtNum(b.weight)} kg` });
+    if (a.measure === 'springs' && b.measure === 'springs' && (a.springs || []).join() !== (b.springs || []).join())
+      out.push({ t: ser[i].t, date: ser[i].date, txt: `springs ${(a.springs || []).join(' ')} to ${(b.springs || []).join(' ')}` });
+  }
+  for (const c of db.changes) if (c.exId === exId && c.what === 'targets') out.push({ t: parseISO(c.date).getTime(), date: c.date, txt: `targets ${c.from} to ${c.to}`, tg: true });
+  return out;
+}
+function chartSvg(ser, ex, showLR) {
+  const W = 900, H = 330, L = 50, R = 16, T = 34, B = 34;
+  if (!ser.length) return `<div class="muted" style="padding:60px;text-align:center">No sessions with this exercise yet.</div>`;
+  const t0 = Math.min(...ser.map(p => p.t)), t1 = Math.max(parseISO(isoDate()).getTime(), ...ser.map(p => p.t));
+  const span = Math.max(t1 - t0, 14 * DAY);
+  const maxV = niceMax(Math.max(...ser.map(p => showLR && p.lr ? Math.max(p.work, p.L, p.R) : p.work)) * 1.08);
+  const x = t => L + (t - t0) / span * (W - L - R), y = v => T + (1 - v / maxV) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">`;
+  for (let i = 0; i <= 5; i++) { const v = maxV * i / 5, yy = y(v); s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" class="grid"/><text x="${L - 8}" y="${yy + 4}" class="ax" text-anchor="end">${fmtNum(Math.round(v))}</text>`; }
+  const d0 = new Date(t0); let m = new Date(d0.getFullYear(), d0.getMonth() + 1, 1);
+  if (d0.getDate() === 1) m = new Date(d0.getFullYear(), d0.getMonth(), 1);
+  while (m.getTime() <= t1) { const xx = x(m.getTime()); s += `<text x="${xx}" y="${H - 10}" class="ax" text-anchor="middle">${MON[m.getMonth()]}</text>`; m = new Date(m.getFullYear(), m.getMonth() + 1, 1); }
+  /* markers */
+  const mk = markersFor(ser, ex.id).filter(k => k.t >= t0 && k.t <= t1);
+  mk.forEach((k, i) => {
+    const xx = x(k.t);
+    s += `<line x1="${xx}" x2="${xx}" y1="${T - 6}" y2="${H - B}" class="mk ${k.tg ? 'tg' : ''}"><title>${esc(fmtDate(k.date))}: ${esc(k.txt)}</title></line>`;
+    const ly = T - 22 + (i % 2) * 0;
+    const anchor = xx > W - 140 ? 'end' : xx < L + 100 ? 'start' : 'middle';
+    s += `<text x="${xx + (anchor === 'end' ? -4 : anchor === 'start' ? 4 : 0)}" y="${ly + (i % 2 ? 14 : 0)}" class="mkt ${k.tg ? 'tg' : ''}" text-anchor="${anchor}">${esc(k.txt)}</text>`;
+  });
+  /* trend per group: average of the last 5 sessions of that group */
+  const gids = [...new Set(ser.map(p => p.groupId))];
+  for (const gid of gids) {
+    const pts = ser.filter(p => p.groupId === gid);
+    if (pts.length < 3) continue;
+    const col = (groupById(gid) || {}).color || '#888';
+    const path = pts.map((p, i) => { const w = pts.slice(Math.max(0, i - 4), i + 1); const a = w.reduce((q, z) => q + z.work, 0) / w.length; return `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(a).toFixed(1)}`; }).join('');
+    s += `<path d="${path}" fill="none" stroke="${col}" stroke-width="3" stroke-linejoin="round" opacity=".9"/>`;
+  }
+  if (showLR) {
+    const lr = ser.filter(p => p.lr);
+    for (const [k, dash] of [['L', ''], ['R', '5 4']]) {
+      if (lr.length > 1) s += `<path d="${lr.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p[k]).toFixed(1)}`).join('')}" fill="none" class="lrline" stroke-dasharray="${dash}"/>`;
+      for (const p of lr) s += `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p[k]).toFixed(1)}" r="3.5" class="lrdot ${k}"><title>${esc(fmtDate(p.date))} ${k === 'L' ? 'left' : 'right'}: ${fmtNum(Math.round(p[k]))}</title></circle>`;
+      const lp = lr[lr.length - 1];
+      if (lp) s += `<text x="${x(lp.t) + (x(lp.t) > W - 40 ? -14 : 7)}" y="${y(lp[k]) + (k === 'L' ? -7 : 15)}" class="ax lrlab">${k}</text>`;
+    }
+  }
+  for (const p of ser) {
+    const col = (groupById(p.groupId) || {}).color || '#888';
+    const tip = `${fmtDate(p.date, true)} · ${p.e.name}\n${loadText(p.e)}\nSets: ${p.e.sets.filter(z => z.st).map(z => setText(z, p.e.sides)).join(' / ')}\nTotal: ${fmtNum(Math.round(p.work))}${p.easy ? ' · Easy day' : ''}`;
+    s += `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.work).toFixed(1)}" r="5.5" ${p.easy ? `fill="none" stroke="${col}" stroke-width="2" opacity=".65"` : `fill="${col}"`} class="pt" data-act="pOpenSession" data-id="${p.sid}"><title>${esc(tip)}</title></circle>`;
+  }
+  return s + '</svg>';
+}
+function calendarSvg() {
+  const ss = liveSessions();
+  if (!ss.length) return '<div class="muted">No sessions yet.</div>';
+  const byDay = {};
+  for (const s of ss.sort(sessionSort)) (byDay[s.date] = byDay[s.date] || []).push(s);
+  const today = parseISO(isoDate());
+  const first = parseISO(ss.map(s => s.date).sort()[0]);
+  const monday = d => { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+  let start = monday(first);
+  const maxWeeks = 40;
+  const weeksAll = Math.round((monday(today) - start) / (7 * DAY)) + 1;
+  if (weeksAll > maxWeeks) { start = new Date(monday(today)); start.setDate(start.getDate() - (maxWeeks - 1) * 7); }
+  const weeks = Math.min(weeksAll, maxWeeks);
+  const c = 15, gap = 3, L = 22, T = 4;
+  const W = L + weeks * (c + gap) + 14, H = T + 7 * (c + gap) + 18;
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="cal" style="max-width:${W * 1.25}px">`;
+  ['M', '', 'W', '', 'F', '', 'S'].forEach((l, i) => { if (l) s += `<text x="0" y="${T + i * (c + gap) + 11}" class="ax">${l}</text>`; });
+  let lastM = -1;
+  for (let w = 0; w < weeks; w++) {
+    for (let d = 0; d < 7; d++) {
+      const day = new Date(start); day.setDate(day.getDate() + w * 7 + d);
+      if (day > today) continue;
+      const iso = isoDate(day), list = byDay[iso] || [];
+      const xx = L + w * (c + gap), yy = T + d * (c + gap);
+      if (!list.length) { s += `<rect x="${xx}" y="${yy}" width="${c}" height="${c}" rx="3" class="cempty"><title>${fmtDate(iso)}: rest</title></rect>`; continue; }
+      const tip = `${fmtDate(iso)}: ${list.map(z => z.groupName + (z.easy ? ' (easy)' : '')).join(' + ')}`;
+      list.forEach((z, k) => {
+        const col = (groupById(z.groupId) || {}).color || '#888';
+        const hh = c / list.length;
+        s += `<rect x="${xx}" y="${yy + k * hh}" width="${c}" height="${hh}" rx="${list.length > 1 ? 1 : 3}" fill="${col}" ${z.easy ? 'opacity=".55"' : ''} data-act="pOpenSession" data-id="${z.id}" class="cday"><title>${esc(tip)}</title></rect>`;
+      });
+    }
+    const d0 = new Date(start); d0.setDate(d0.getDate() + w * 7);
+    if (d0.getMonth() !== lastM) { if (lastM !== -1 || d0.getDate() <= 7) s += `<text x="${L + w * (c + gap)}" y="${H - 3}" class="ax">${MON[d0.getMonth()]}</text>`; lastM = d0.getMonth(); }
+  }
+  return s + '</svg>';
+}
+function weeklyBarsSvg() {
+  const today = parseISO(isoDate());
+  const mon = new Date(today); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+  const weeks = [];
+  for (let i = 9; i >= 0; i--) { const a = new Date(mon); a.setDate(a.getDate() - i * 7); weeks.push({ a, b: new Date(a.getTime() + 7 * DAY), by: {} }); }
+  for (const s of liveSessions()) {
+    const t = parseISO(s.date);
+    const w = weeks.find(w => t >= w.a && t < w.b); if (!w) continue;
+    let n = 0;
+    for (const e of s.entries) { if (e.replaced || e.notToday || e.hold) continue; n += entryReps(e, exById(e.exId)).n; }
+    w.by[s.groupId] = (w.by[s.groupId] || 0) + n;
+  }
+  const max = niceMax(Math.max(1, ...weeks.map(w => Object.values(w.by).reduce((a, b) => a + b, 0))));
+  const W = 330, H = 200, B = 22, bw = 24, gap = (W - 10 * bw) / 10;
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="bars">`;
+  const gs = groupsSorted();
+  weeks.forEach((w, i) => {
+    let yy = H - B; const xx = gap / 2 + i * (bw + gap);
+    const tot = Object.values(w.by).reduce((a, b) => a + b, 0);
+    for (const g of gs) {
+      const v = w.by[g.id] || 0; if (!v) continue;
+      const h = v / max * (H - B - 10); yy -= h;
+      s += `<rect x="${xx}" y="${yy}" width="${bw}" height="${h}" fill="${g.color}"><title>Week of ${w.a.getDate()} ${MON[w.a.getMonth()]}: ${g.short || g.name} ${v} reps (total ${tot})</title></rect>`;
+    }
+    if (!tot) s += `<rect x="${xx}" y="${H - B - 2}" width="${bw}" height="2" class="cempty"/>`;
+    if (i % 3 === 0 || i === 9) s += `<text x="${xx + bw / 2}" y="${H - 6}" class="ax" text-anchor="middle">${w.a.getDate()} ${MON[w.a.getMonth()]}</text>`;
+  });
+  return s + '</svg>';
+}
 function renderProgress() {
-  return `<div class="page"><h1>Progress</h1><div class="card ph"><h2 style="margin-top:0">Coming in version 2</h2>
-    <p class="muted">Graphs per exercise, verdict arrows, the training calendar and reps per week.<br>Everything you record now is already being kept for it.</p></div></div>`;
+  const { sections, rest } = progressList();
+  const all = sections.flatMap(x => x.items.map(i => i.ex)).concat(rest);
+  if (!all.length) return `<div class="page"><h1>Progress</h1><p class="sub">Load your data file or record a workout first.</p></div>`;
+  if (!ui.pEx || !exById(ui.pEx)) ui.pEx = (sections.find(x => !x.g.between) || sections[0]).items[0].ex.id;
+  const planWork = (ex, it) => {
+    if (!it) return 0;
+    const reps = it.targets.reduce((a, b) => a + b, 0) * (ex.sides === 'lr' || exPerSide(ex) ? 2 : 1);
+    return reps * (ex.measure === 'kg' && it.weight ? it.weight : 1);
+  };
+  const row = (ex, maintain, it) => {
+    const ser = seriesFor(ex.id), vd = verdict(ser, maintain, planWork(ex, it));
+    const last = ser[ser.length - 1];
+    const sub = last ? loadText(last.e) || 'body weight' : '';
+    return `<button class="prow ${ui.pEx === ex.id ? 'on' : ''}" data-act="pEx" data-ex="${ex.id}"><span><span class="pn">${esc(ex.name)}</span><span class="ps">${esc(sub)}${ui.pEx === ex.id && vd.ch != null ? ' · 4 wk vs 4 wk before' : ''}</span></span><span class="vd vd-${vd.k}">${vd.txt}</span></button>`;
+  };
+  let list = sections.map(sec => `<div class="psec">${esc(sec.g.name)}${sec.g.between ? ' · maintain' : ''}</div>${sec.items.map(i => row(i.ex, sec.g.between, i.it)).join('')}`).join('');
+  if (rest.length) list += `<button class="btn small" style="margin:12px 0 4px" data-act="pRest">${ui.pRest ? '▾' : '▸'} On hold and retired (${rest.length})</button>${ui.pRest ? rest.map(e => row(e, false)).join('') : ''}`;
+  const ex = exById(ui.pEx);
+  const sec = sections.find(x => x.items.some(i => i.ex.id === ex.id));
+  const inBetween = !!(sec && sec.g.between), selIt = sec && sec.items.find(i => i.ex.id === ex.id).it;
+  const ser = seriesFor(ex.id), vd = verdict(ser, inBetween, planWork(ex, selIt));
+  const unit = ex.measure === 'kg' ? 'reps x kg' : ex.measure === 'springs' ? 'reps, with spring changes marked' : 'reps';
+  const gids = [...new Set(ser.map(p => p.groupId))];
+  const legend = gids.map(gid => { const g = groupById(gid) || { color: '#888', name: gid }; return `<span><i class="lg-dot" style="background:${g.color}"></i>${esc(g.name)} day</span><span><i class="lg-line" style="background:${g.color}"></i>trend</span>`; }).join('')
+    + `<span><i class="lg-dot hollow"></i>easy day</span><span><i class="lg-mk"></i>weight / spring change</span>`;
+  const hasLR = ser.some(p => p.lr);
+  const vchip = vd.ch != null ? `<span class="vd vd-${vd.k} vchipbig">${vd.txt}${vd.k !== 'hold' && vd.k !== 'steady' ? ', last 4 weeks' : ''}</span>` : `<span class="vd vd-none vchipbig">${vd.txt}</span>`;
+  return `<div class="page wide"><div class="prog">
+    <div class="card plist">${list}</div>
+    <div class="pright">
+      <div class="card"><div class="row"><b style="font-size:17px">${esc(ex.name)}</b><span class="muted" style="font-size:13px">total work per session (${unit}${exPerSide(ex) ? ', both sides' : ex.sides === 'lr' ? ', L + R' : ''})</span>${vchip}<span class="spacer"></span>
+        ${hasLR ? `<label class="check" style="margin:0;font-size:13.5px"><input type="checkbox" data-act="pLR" ${ui.pLR ? 'checked' : ''}> Show L and R</label>` : ''}</div>
+        ${chartSvg(ser, ex, ui.pLR && hasLR)}
+        <div class="legend">${legend}${ui.pLR && hasLR ? '<span><i class="lg-dot lrd"></i>left (L) and <i class="lg-dot hollow"></i>right (R), each side on its own</span>' : ''}</div>
+        <div class="faint" style="font-size:12px;margin-top:4px">Point at a dot for the details, click it to open that session.</div></div>
+      <div class="pbottom">
+        <div class="card"><div class="row"><b>Training calendar</b><span class="muted" style="font-size:13px">coloured by group, empty = rest or missed</span></div><div class="calwrap">${calendarSvg()}</div></div>
+        <div class="card"><div class="row"><b>Reps per week</b><span class="muted" style="font-size:13px">last 10 weeks</span></div>${weeklyBarsSvg()}</div>
+      </div>
+    </div></div></div>`;
 }
 
 /* ================= History ================= */
@@ -550,7 +772,7 @@ function editPanel(g, v) {
   if (!it) return `<div class="card muted">Click an exercise to edit it. Drag the ⋮⋮ handle to change the order.</div>`;
   const ex = exById(it.exId);
   const d = ui.exDraft && ui.exDraft.exId === it.exId ? ui.exDraft : (ui.exDraft = Object.assign(clone(it), {
-    name: ex.name, hint: ex.hint || '', measure: ex.measure, sides: ex.sides, springs: it.springs || [] }));
+    name: ex.name, hint: ex.hint || '', measure: ex.measure, sides: ex.sides, perSide: !!ex.perSide, springs: it.springs || [] }));
   const shared = db.groups.flatMap(gg => gg.variations.filter(vv => vv !== v && vv.items.some(x => x.exId === ex.id)).map(vv => `${gg.short || gg.name} (${vv.name})`));
   const load = d.measure === 'kg' ? `<div class="field"><label>Weight (kg)</label><input type="number" step="0.5" min="0" data-d="weight" value="${d.weight ?? ''}"></div>`
     : d.measure === 'springs' ? `<div class="field"><label>Springs (numbered right to left)</label>${springsHtml(d.springs, 'data-act="dSpring"')}</div>` : '';
@@ -565,6 +787,7 @@ function editPanel(g, v) {
     <div class="field"><label>Sets and target per set</label><div class="targets">${d.targets.map((t, k) =>
       `<span class="t"><input data-dt="${k}" value="${t}" inputmode="numeric"><button data-act="dDelSet" data-k="${k}" title="Remove set">×</button></span>`).join('')}
       <button class="btn small" data-act="dAddSet">+ set</button></div></div>
+    ${d.sides === 'one' ? `<label class="check"><input type="checkbox" data-dc="perSide" ${d.perSide ? 'checked' : ''}> The number is per side (counts twice in totals)</label>` : ''}
     <label class="check"><input type="checkbox" data-dc="bonus" ${d.bonus ? 'checked' : ''}> Bonus set at the end (empty unless filled, never a miss)</label>
     <label class="check"><input type="checkbox" data-dc="optional" ${d.optional ? 'checked' : ''}> Optional (shows a "Not today" button)</label>
     ${shared.length ? `<p class="muted" style="font-size:13px">Also in: ${esc(shared.join(', '))}. Name, hint and history are shared. Weight and targets are separate.</p>` : ''}
@@ -586,7 +809,7 @@ function saveDraft(g, v) {
   if (d.measure === 'springs' && JSON.stringify(sp) !== JSON.stringify(it.springs || [])) logChange(Object.assign({ what: 'springs', from: (it.springs || []).join(' '), to: sp.join(' ') }, base));
   if (d.name.trim() && d.name.trim() !== ex.name) logChange(Object.assign({ what: 'name', from: ex.name, to: d.name.trim() }, base));
   Object.assign(it, { targets: tg, weight: d.measure === 'kg' ? w : null, springs: d.measure === 'springs' ? sp : null, bonus: !!d.bonus, optional: !!d.optional });
-  Object.assign(ex, { name: d.name.trim() || ex.name, hint: d.hint.trim(), measure: d.measure, sides: d.sides, updated: nowISO() });
+  Object.assign(ex, { name: d.name.trim() || ex.name, hint: d.hint.trim(), measure: d.measure, sides: d.sides, perSide: d.sides === 'one' && !!d.perSide, updated: nowISO() });
   g.updated = nowISO(); v.updated = nowISO();
   ui.exDraft = null;
   save(); render(); toast('Saved');
@@ -659,6 +882,7 @@ function mergeIn(data) {
   const have = new Set(db.changes.map(c => c.id));
   for (const c of data.changes || []) if (!have.has(c.id)) db.changes.push(c);
   if (!db.current && data.current) db.current = data.current;
+  for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
   return n;
 }
 function pickRestore() {
@@ -856,6 +1080,11 @@ const A = {
     g.updated = nowISO(); save();
     b.parentElement.innerHTML = '<span class="v-on">✓ Changed for next time</span>';
   },
+  // progress
+  pEx(b) { ui.pEx = b.dataset.ex; render(); },
+  pRest() { ui.pRest = !ui.pRest; render(); },
+  pLR() { ui.pLR = !ui.pLR; render(); },
+  pOpenSession(b) { ui.hOpen = b.dataset.id; ui.page = 'history'; render(); $('#main').scrollTop = 0; },
   // history
   hFilter(b) { ui.hFilter = b.dataset.g; render(); },
   hOpen(b) { ui.hOpen = b.dataset.id; render(); $('#main').scrollTop = 0; },
@@ -1067,6 +1296,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
     const saved = await IDB.get('db');
     if (saved) db = Object.assign(blankDb(), saved, { settings: Object.assign(blankDb().settings, saved.settings || {}) });
   } catch (e) { console.error(e); }
+  for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
   applyTheme();
   if (db.current) { ui.page = 'workout'; ui.open = firstOpen(db.current); }
   render();
