@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '2.2.0';
+const VERSION = '3.0.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -121,13 +121,13 @@ async function tidyPhotos() {
 }
 function photoTag(ex) { return ex && ex.photo ? `<button class="ptag" data-act="photoShow" data-ex="${ex.id}" title="Show photo">📷 Photo</button>` : ''; }
 function blankDb() {
-  return { format: 1, exercises: [], groups: [], sessions: [], changes: [], current: null,
+  return { format: 1, exercises: [], groups: [], sessions: [], changes: [], current: null, sync: null,
     settings: { theme: 'dark', volume: 0.6, lastBackup: null } };
 }
 let db = blankDb();
 let saveTimer = null;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); }
-function flush() { clearTimeout(saveTimer); saveTimer = null; return IDB.set('db', db).catch(e => toast('Could not save: ' + e.message)); }
+function flush() { clearTimeout(saveTimer); saveTimer = null; scheduleSync(); return IDB.set('db', db).catch(e => toast('Could not save: ' + e.message)); }
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) flush(); });
 window.addEventListener('pagehide', () => { if (saveTimer) flush(); });
 
@@ -282,6 +282,8 @@ function renderToday() {
   if (!db.groups.length) {
     return `<div class="page welcome"><h1>Welcome</h1><p class="sub">This app keeps everything on this computer. Start by loading your data file from OneDrive. It holds your exercises and the history from your Excel log.</p>
       <button class="btn primary" data-act="restore">Load your data file</button>
+      <div class="card"><b>Already syncing on another computer?</b><p class="muted" style="margin:6px 0 10px">Paste the sync code from that computer (Settings, Sync with Google Sheet, Copy sync code) and everything comes across, photos too.</p>
+      <button class="btn" data-act="syncSetup">Connect to sync</button></div>
       <div class="card"><b>No data file?</b><p class="muted" style="margin:6px 0 10px">You can also start with three empty groups and add exercises on the Exercises page.</p>
       <button class="btn" data-act="startEmpty">Start with empty groups</button></div></div>`;
   }
@@ -296,7 +298,7 @@ function renderToday() {
     ? `<button class="vname switch" data-act="switchVar" data-g="${g.id}" title="Switch variation">${esc(v.name)} ▾</button>`
     : `<div class="vname">${esc(v.name)}</div>`;
   const lb = db.settings.lastBackup;
-  const needBackup = db.sessions.length && (!lb || daysBetween(lb.slice(0, 10), isoDate()) >= 7);
+  const needBackup = db.sessions.length && (!lb || daysBetween(lb.slice(0, 10), isoDate()) >= (db.sync ? 30 : 7));
   return `<div class="page today">
     <div class="upnext">UP NEXT</div>
     <div class="ring" style="--c:${g.color}">
@@ -938,7 +940,7 @@ function renderSettings() {
       <p class="muted" style="margin-top:0">Your data lives on this computer. A backup is one file you keep in OneDrive. Restoring merges: it adds and updates, it never deletes.</p>
       <div class="row"><button class="btn primary" data-act="backup">Back up now</button><button class="btn" data-act="restore">Restore or load a data file</button>
       <span class="muted">Last backup: ${lb ? fmtDate(lb.slice(0, 10), true) : 'never'}</span></div></div>
-    <div class="card set-sec"><h3>Sync with phone and Google Calendar</h3><p class="muted" style="margin:0">Coming in version 3.</p></div>
+    ${syncCard()}
     <div class="card set-sec"><h3>Change log</h3><p class="muted" style="margin-top:0">Every change to a target, weight or springs is logged here with its date.</p>
       <div class="chlog">${ch || '<div class="muted">No changes yet.</div>'}</div></div>
     <div class="version">Fitness Tracker · version ${VERSION}</div></div>`;
@@ -1022,6 +1024,253 @@ function pickRestore() {
   });
   inp.click();
 }
+
+/* ================= Sync with Google Sheet (version 3) ================= */
+/* The Google Sheet (with its Apps Script web app) sits between the computers. Each record has an id and an
+   "updated" time; the newest change wins; deleted things are kept as hidden markers. Each computer remembers
+   a fingerprint of every record as last synced, so any change made here is noticed and sent. */
+const SYNC_KINDS = [['group', 'groups'], ['exercise', 'exercises'], ['session', 'sessions'], ['change', 'changes']];
+const SYNC = { busy: false, again: false, timer: null, last: 0, state: 'idle', err: '', pending: false, pumping: false };
+const syncCfg = () => db.sync || null;
+const SCRIPT_BASE = (location.hostname === 'localhost' && localStorage.getItem('ft.testBase')) || 'https://script.google.com/macros/s/';
+function fp(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + '.' + s.length; }
+function randomKey() {
+  const a = new Uint8Array(24); crypto.getRandomValues(a);
+  return btoa(String.fromCharCode.apply(null, a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function syncCodeOf(cfg) { const m = cfg.url.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/); return m ? 'FT~' + m[1] + '~' + cfg.key : cfg.url + '#k=' + cfg.key; }
+function parseSyncText(text) {
+  const t = String(text || '').replace(/\s+/g, '');
+  let m = t.match(/FT~([A-Za-z0-9_-]{10,}?)~([A-Za-z0-9_-]{32})/);
+  if (m) return { url: SCRIPT_BASE + m[1] + '/exec', key: m[2] };
+  if (/SL~/.test(t)) return { wrong: true };
+  m = t.match(/(https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+|macros)\/s\/[A-Za-z0-9_-]+\/exec)(?:\?[^#]*?)?(?:#k=([A-Za-z0-9_-]{32}))?/);
+  if (!m && location.hostname === 'localhost') m = t.match(/(http:\/\/localhost:\d+\/macros\/s\/[A-Za-z0-9_-]+\/exec)(?:#k=([A-Za-z0-9_-]{32}))?/);
+  return m ? { url: m[1], key: m[2] || null } : null;
+}
+async function callSync(url, body, keepalive) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow', credentials: 'omit', signal: ctl.signal, keepalive: !!keepalive });
+    const txt = await r.text();
+    try { const j = JSON.parse(txt); return j && typeof j === 'object' ? j : { ok: false, error: 'notjson' }; } catch (e) { return { ok: false, error: 'notjson' }; }
+  } catch (e) {
+    return { ok: false, error: navigator.onLine === false ? 'offline' : 'network' };
+  } finally { clearTimeout(t); }
+}
+function syncErrorText(err) {
+  return ({
+    offline: "You're offline. Changes will sync when you're back online.",
+    network: "Couldn't reach Google just now. It will try again shortly.",
+    busy: 'Google was busy. It will try again shortly.',
+    badkey: "This computer's sync code no longer matches Google. On a computer that is syncing, copy the sync code (Settings), then stop syncing here and connect again with it.",
+    unclaimed: 'Sync was reset in Google. Stop syncing on this computer, then connect again.',
+    notjson: 'Google sent back a page instead of your data. In Apps Script, check Deploy > Manage deployments: Execute as Me, and Who has access Anyone.'
+  })[err] || 'Something went wrong talking to Google (' + err + '). It will try again shortly.';
+}
+function syncAgo(t) {
+  const s = (Date.now() - t) / 1000;
+  if (s < 45) return 'just now';
+  if (s < 90) return 'a minute ago';
+  if (s < 3600) return Math.round(s / 60) + ' minutes ago';
+  if (s < 5400) return 'an hour ago';
+  if (s < 86400) return Math.round(s / 3600) + ' hours ago';
+  return 'on ' + shortDate(isoDate(new Date(t)));
+}
+function scheduleSync(delay) {
+  if (!syncCfg()) return;
+  clearTimeout(SYNC.timer);
+  SYNC.timer = setTimeout(() => syncNow(), delay == null ? 1500 : delay);
+}
+function collectPush(cfg) {
+  const H = cfg.h || (cfg.h = {}), out = [];
+  for (const [kind, arr] of SYNC_KINDS) for (const r of db[arr]) {
+    if (!r || typeof r.id !== 'string') continue;
+    const k = kind + ':' + r.id, prev = H[k];
+    if (prev && prev.f === fp(JSON.stringify(r))) continue;
+    // Changed since the last sync. Make sure it carries a newer time than the copy in the sheet.
+    if (!r.updated) r.updated = prev ? nowISO() : (kind === 'change' && r.date ? r.date + 'T00:00:00.000Z' : '2000-01-01T00:00:00.000Z');
+    else if (prev && r.updated === prev.u) r.updated = nowISO();
+    out.push({ kind, k, rec: clone(r) });
+  }
+  return out;
+}
+function syncState(state, err) { SYNC.state = state; SYNC.err = err || ''; updateSyncUi(); }
+function syncStatusText() {
+  const cfg = syncCfg(); if (!cfg) return ['off', 'Sync is off'];
+  const st = SYNC.state;
+  if (st === 'syncing') return ['busy', 'Syncing…'];
+  if (st === 'offline') return ['busy', cfg.last ? 'Offline. Last synced ' + syncAgo(cfg.last) : 'Offline'];
+  if (st === 'error') return ['err', 'Sync problem: click for details'];
+  if (cfg.last) return ['ok', 'Synced ' + syncAgo(cfg.last)];
+  return ['busy', 'Waiting to sync'];
+}
+function updateSyncUi() {
+  const box = $('#syncBox'); if (!box) return;
+  const cfg = syncCfg();
+  box.hidden = !cfg;
+  if (!cfg) return;
+  const [cls, text] = syncStatusText();
+  box.className = 'syncbox ' + cls;
+  box.innerHTML = `<span class="d"></span><span>${esc(text)}</span>`;
+  box.title = SYNC.state === 'error' ? syncErrorText(SYNC.err) : 'Click to sync now';
+  const el = $('#syncLine'); if (el) el.outerHTML = syncLine();
+}
+function syncLine() {
+  const [cls, text] = syncStatusText();
+  const more = SYNC.state === 'error' ? syncErrorText(SYNC.err) : cls === 'ok' ? 'all changes are saved to your sheet' : '';
+  return `<div id="syncLine" class="row sync-line ${cls}"><span class="d"></span><b>${esc(text)}</b>${more ? `<span class="muted">· ${esc(more)}</span>` : ''}</div>`;
+}
+function safeRender() {
+  const busy = ui.page === 'workout' || !$('#modal').hidden || (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
+  if (busy) { SYNC.pending = true; setTimeout(() => { if (SYNC.pending) safeRender(); }, 3000); return; }
+  SYNC.pending = false; render();
+}
+async function syncNow(manual, hidden) {
+  const cfg = syncCfg(); if (!cfg) return;
+  if (SYNC.busy) { SYNC.again = true; return; }
+  clearTimeout(SYNC.timer);
+  SYNC.busy = true; SYNC.last = Date.now();
+  if (!hidden) syncState('syncing');
+  const push = collectPush(cfg);
+  const body = { action: 'sync', key: cfg.key, since: cfg.cursor || 0, records: push.map(p => ({ kind: p.kind, rec: p.rec })) };
+  const res = await callSync(cfg.url, body, hidden && JSON.stringify(body).length < 60000);
+  SYNC.busy = false;
+  if (syncCfg() !== cfg) return;
+  let changed = 0;
+  if (res.ok) {
+    const H = cfg.h;
+    for (const p of push) {
+      const arr = SYNC_KINDS.find(x => x[0] === p.kind)[1];
+      const r = db[arr].find(x => x.id === p.rec.id);
+      if (r && JSON.stringify(r) === JSON.stringify(p.rec)) H[p.k] = { f: fp(JSON.stringify(r)), u: r.updated };
+    }
+    for (const x of Array.isArray(res.records) ? res.records : []) {
+      const kk = x && SYNC_KINDS.find(k => k[0] === x.kind);
+      if (!kk || !x.rec || typeof x.rec.id !== 'string') continue;
+      const list = db[kk[1]], i = list.findIndex(r => r.id === x.rec.id), k = x.kind + ':' + x.rec.id;
+      if (i < 0) list.push(x.rec);
+      else if ((x.rec.updated || '') > (list[i].updated || '')) list[i] = x.rec;
+      else if ((x.rec.updated || '') < (list[i].updated || '')) continue;
+      else if (JSON.stringify(list[i]) !== JSON.stringify(x.rec)) list[i] = x.rec;
+      H[k] = { f: fp(JSON.stringify(x.rec)), u: x.rec.updated };
+      if (x.kind === 'exercise' && x.rec.perSide === undefined) x.rec.perSide = x.rec.sides !== 'lr' && /per side/i.test(x.rec.hint || '');
+      changed++;
+    }
+    cfg.cursor = Number(res.cursor) || cfg.cursor; cfg.last = Date.now();
+    await IDB.set('db', db).catch(() => {});
+    syncState('ok');
+    if (changed) safeRender();
+    if (!hidden) photoPump();
+    if (manual) toast(changed ? `Synced. ${changed} change${changed === 1 ? '' : 's'} brought in.` : 'Synced. Everything is up to date.');
+  } else {
+    syncState(res.error === 'offline' || res.error === 'network' ? 'offline' : 'error', res.error);
+    if (manual) toast(syncErrorText(res.error));
+  }
+  if (SYNC.again || (res.ok && collectPushCount(cfg))) { SYNC.again = false; scheduleSync(400); }
+}
+function collectPushCount(cfg) {
+  const H = cfg.h || {}; let n = 0;
+  for (const [kind, arr] of SYNC_KINDS) for (const r of db[arr]) { const p = r && H[kind + ':' + r.id]; if (!p || p.f !== fp(JSON.stringify(r))) n++; }
+  return n;
+}
+// Photos travel separately: up once from the computer that has them, down to any computer that lacks them.
+async function photoPump() {
+  const cfg = syncCfg(); if (!cfg || SYNC.pumping) return;
+  SYNC.pumping = true;
+  try {
+    cfg.up = cfg.up || {};
+    let got = 0;
+    const want = [];
+    for (const e of db.exercises) {
+      if (!e.photo || e.deleted) continue;
+      const d = await getPhoto(e.photo);
+      if (!d) { want.push(e.photo); continue; }
+      if (cfg.up[e.photo]) continue;
+      const r = await callSync(cfg.url, { action: 'photoPut', key: cfg.key, id: e.photo, name: e.name, data: d.split(',')[1] || '' });
+      if (syncCfg() !== cfg) return;
+      if (r.ok || r.error === 'badphoto' || r.error === 'toobig') cfg.up[e.photo] = 1; else break;
+    }
+    for (let i = 0; i < want.length; i += 4) {
+      const r = await callSync(cfg.url, { action: 'photoGet', key: cfg.key, ids: want.slice(i, i + 4) });
+      if (syncCfg() !== cfg || !r.ok) break;
+      for (const ph of r.photos || []) if (/^[A-Za-z0-9+/=]+$/.test(ph.data || '')) { await putPhoto(ph.id, 'data:image/jpeg;base64,' + ph.data); cfg.up[ph.id] = 1; got++; }
+    }
+    await IDB.set('db', db).catch(() => {});
+    if (got) safeRender();
+  } finally { SYNC.pumping = false; }
+}
+async function connectSync(text) {
+  const p = parseSyncText(text);
+  if (p && p.wrong) return 'That is the Shopping List sync code. The Fitness Tracker has its own Google Sheet and script; its code starts with FT~.';
+  if (!p) return /\/dev\b/.test(text || '') ? 'That is the test link. In Apps Script use Deploy > Manage deployments and copy the Web app link that ends in /exec.' : "That doesn't look like a sync code or link. Paste the sync code from your other computer (it starts with FT~), or for the very first computer the Google Web app link ending in /exec.";
+  const key = p.key || randomKey();
+  const res = await callSync(p.url, { action: 'claim', key });
+  if (!res.ok) {
+    if (res.error === 'badkey' && !p.key) return 'Sync is already set up from another computer, or this is a different app\'s script. On the computer that is syncing, go to Settings and copy the sync code, then paste it here instead.';
+    if (res.error === 'badkey') return "That sync code doesn't match Google any more. Copy a fresh one on a computer that is syncing (Settings, Sync with Google Sheet).";
+    if (res.error === 'network' || res.error === 'offline') return "Google didn't answer. Check you're online, and in Apps Script check Deploy > Manage deployments: Execute as Me, and Who has access Anyone (not Anyone with a Google account).";
+    return syncErrorText(res.error);
+  }
+  if (res.app !== 'fitness-tracker') return "That link belongs to a different script (perhaps the Shopping List's). Use the Web app link from the Fitness Tracker's own Google Sheet.";
+  db.sync = { url: p.url, key, cursor: 0, last: 0, h: {}, up: {}, sheet: res.sheet || '' };
+  await IDB.set('db', db);
+  updateSyncUi();
+  await syncNow();
+  return '';
+}
+function syncSetupBox() {
+  modal(`<h2>Connect to sync</h2>
+    <p class="muted" style="margin-top:0"><b>Another computer already syncing?</b> Paste its sync code (on that computer: Settings, Sync with Google Sheet, Copy sync code). It starts with FT~.</p>
+    <p class="muted"><b>Very first computer?</b> Paste the Web app link from your Fitness Tracker Google Sheet's Apps Script (it ends in /exec). The guide shows the steps.</p>
+    <div class="field"><label>Sync code or link</label><textarea id="syncIn" rows="3" spellcheck="false" autocomplete="off" style="width:100%;font-family:ui-monospace,monospace;font-size:13px"></textarea></div>
+    <p id="syncErr" class="sync-err-text"></p>
+    <div class="actions"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" id="syncGoBtn" data-act="syncGo">Connect</button></div>`);
+  setTimeout(() => { const t = $('#syncIn'); if (t) t.focus(); }, 30);
+}
+async function syncConnectClick() {
+  const b = $('#syncGoBtn'); if (!b || b.disabled) return;
+  const text = $('#syncIn').value.trim();
+  if (!text) { $('#syncErr').textContent = 'Paste the sync code or link first.'; return; }
+  b.disabled = true; b.textContent = 'Connecting…';
+  const err = await connectSync(text);
+  if (err) { if ($('#syncErr')) { $('#syncErr').textContent = err; b.disabled = false; b.textContent = 'Connect'; } return; }
+  closeModal(); render();
+  toast('Sync is on. Your data is kept in your Google Sheet.');
+}
+function syncCard() {
+  const cfg = syncCfg();
+  if (!cfg) return `<div class="card set-sec"><h3>Sync with Google Sheet</h3>
+    <p class="muted" style="margin-top:0">Keep the Dell and the MacBook the same. Every change goes to your own Google Sheet within a few seconds, and the other computer picks it up when it opens. Photos sync too. Set up once; the guide shows each step.</p>
+    <div class="row"><button class="btn primary" data-act="syncSetup">Connect to sync</button></div></div>`;
+  return `<div class="card set-sec"><h3>Sync with Google Sheet</h3>
+    ${syncLine()}
+    <p class="muted">Every change goes to your Google Sheet within a few seconds. Your other computer picks it up when it opens, and every 30 seconds while open. Photos sync too.</p>
+    <div class="row"><button class="btn primary" data-act="syncNow">Sync now</button><button class="btn" data-act="syncCopy">Copy sync code for another computer</button>
+      ${cfg.sheet ? '<button class="btn" data-act="syncSheet">Open the sheet</button>' : ''}<button class="btn danger" data-act="syncStop">Stop syncing here</button></div>
+    <p class="muted" style="font-size:13px;margin-bottom:0">Treat the sync code like a password: anyone with it can see and change your data.</p></div>`;
+}
+async function copyText(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast(done); } catch (e2) { toast('Could not copy. Select the code and copy it.'); }
+    ta.remove();
+  }
+}
+window.addEventListener('online', () => scheduleSync(300));
+window.addEventListener('offline', () => { if (syncCfg()) syncState('offline', 'offline'); });
+document.addEventListener('visibilitychange', () => {
+  if (!syncCfg()) return;
+  if (document.visibilityState === 'visible') scheduleSync(200);
+  else if (!SYNC.busy && collectPushCount(syncCfg())) syncNow(false, true);
+});
+setInterval(() => {
+  if (!syncCfg()) return;
+  if (document.visibilityState === 'visible' && Date.now() - SYNC.last > 25000) syncNow();
+  else updateSyncUi();
+}, 30000);
 
 /* ================= Export to Excel (.xlsx, no outside libraries) ================= */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -1313,6 +1562,12 @@ const A = {
   testBeep() { softBeep(); },
   backup, restore: pickRestore,
   photoShow(b) { showPhoto(b.dataset.ex); },
+  syncSetup() { syncSetupBox(); },
+  syncGo() { syncConnectClick(); },
+  syncNow() { if (syncCfg()) syncNow(true); else go('settings'); },
+  syncCopy() { const c = syncCfg(); if (c) copyText(syncCodeOf(c), 'Sync code copied. Paste it on the other computer.'); },
+  syncSheet() { const c = syncCfg(); if (c && c.sheet) window.open(c.sheet, '_blank', 'noopener'); },
+  syncStop() { ask('Stop syncing on this computer?', 'Your data stays on this computer and in the Google Sheet. Changes made here will no longer reach the other computer until you connect again.', 'Stop syncing', () => { db.sync = null; flush(); updateSyncUi(); render(); toast('Sync is off on this computer.'); }, true); },
   photoPick(b) { pickPhoto(b.dataset.ex); },
   photoRemove(b) { removePhoto(b.dataset.ex); },
   dismissInstall() { $('#installNote').hidden = true; sessionStorage.setItem('ft-noinstall', '1'); }
@@ -1437,6 +1692,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
   render();
   $('#loading').remove();
   tidyPhotos().catch(() => {});
+  updateSyncUi(); scheduleSync(300);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches || navigator.standalone;
   if (!standalone && !sessionStorage.getItem('ft-noinstall')) {
