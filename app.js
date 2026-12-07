@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -28,8 +28,98 @@ const IDB = {
       tx.objectStore('kv').put(v, k);
       tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error);
     });
+  },
+  del(k) {
+    return new Promise((res, rej) => {
+      const tx = this.db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete(k);
+      tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error);
+    });
+  },
+  keys() {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction('kv').objectStore('kv').getAllKeys();
+      t.onsuccess = () => res(t.result || []); t.onerror = () => rej(t.error);
+    });
   }
 };
+
+/* ================= exercise photos ================= */
+/* Each photo is a small JPEG (data URL) kept on this computer under the key "photo:<id>".
+   The exercise only holds the id. Backups carry the pictures so another computer gets them too. */
+const PHOTO_MAX = 1100;
+function shrinkPhoto(file) {
+  return new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+      let q = 0.8, out = c.toDataURL('image/jpeg', q);
+      while (out.length > 200000 && q > 0.4) { q -= 0.1; out = c.toDataURL('image/jpeg', q); }
+      ok(out);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('This browser cannot open that picture. Choose a JPEG or PNG file (on the Mac, an iPhone HEIC photo can be saved as JPEG from Preview with File, Export).')); };
+    img.src = url;
+  });
+}
+const photoCache = {};
+async function getPhoto(id) {
+  if (!id) return null;
+  if (!(id in photoCache)) { try { photoCache[id] = (await IDB.get('photo:' + id)) || null; } catch (e) { photoCache[id] = null; } }
+  return photoCache[id];
+}
+async function putPhoto(id, data) { photoCache[id] = data; await IDB.set('photo:' + id, data); }
+function pickPhoto(exId) {
+  document.querySelectorAll('input.photo-pick').forEach(x => x.remove());
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*'; inp.className = 'photo-pick'; inp.hidden = true;
+  document.body.appendChild(inp);
+  inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0]; inp.remove(); if (!f) return;
+    const ex = exById(exId); if (!ex) return;
+    try {
+      const data = await shrinkPhoto(f);
+      const id = 'p' + uid();
+      await putPhoto(id, data);
+      ex.photo = id; ex.updated = nowISO();
+      await flush(); render();
+      if (!$('#modal').hidden && $('#modal .photo-view')) showPhoto(exId); else toast('Photo added');
+    } catch (e) { modal(`<h2>Could not add that photo</h2><p class="muted">${esc(e.message)}</p><div class="actions"><button class="btn" data-act="closeModal">OK</button></div>`); }
+  });
+  inp.click();
+}
+async function showPhoto(exId) {
+  const ex = exById(exId); if (!ex) return;
+  const data = await getPhoto(ex.photo);
+  const body = data ? `<img class="photo-big" src="${data}" alt="">`
+    : `<p class="muted">${ex.photo ? 'The photo is not on this computer yet. Load a newer backup from the computer where it was added, or add it again here.' : 'No photo yet.'}</p>`;
+  modal(`<div class="photo-view"><h2>${esc(ex.name)}</h2>${body}
+    <div class="actions"><button class="btn" data-act="photoPick" data-ex="${ex.id}">${data ? 'Change photo' : 'Add photo'}</button>
+    ${ex.photo ? `<button class="btn" data-act="photoRemove" data-ex="${ex.id}">Remove</button>` : ''}
+    <button class="btn primary" data-act="closeModal">Close</button></div></div>`);
+}
+function removePhoto(exId) {
+  const ex = exById(exId); if (!ex || !ex.photo) return;
+  const old = ex.photo; ex.photo = null; ex.updated = nowISO();
+  if (!$('#modal').hidden && $('#modal .photo-view')) closeModal();
+  save(); render();
+  toast('Photo removed', () => { ex.photo = old; ex.updated = nowISO(); save(); render(); });
+}
+async function photosForBackup() {
+  const out = {};
+  for (const e of db.exercises) if (e.photo) { const d = await getPhoto(e.photo); if (d) out[e.photo] = d; }
+  return out;
+}
+async function tidyPhotos() {
+  // Remove pictures no exercise uses any more (left over from Change or Remove).
+  const used = new Set(db.exercises.map(e => e.photo).filter(Boolean));
+  for (const k of await IDB.keys()) if (typeof k === 'string' && k.startsWith('photo:') && !used.has(k.slice(6))) await IDB.del(k);
+}
+function photoTag(ex) { return ex && ex.photo ? `<button class="ptag" data-act="photoShow" data-ex="${ex.id}" title="Show photo">📷 Photo</button>` : ''; }
 function blankDb() {
   return { format: 1, exercises: [], groups: [], sessions: [], changes: [], current: null,
     settings: { theme: 'dark', volume: 0.6, lastBackup: null } };
@@ -320,7 +410,7 @@ function openCard(s, e, i, g) {
     foot = `<div class="ex-foot">${eff}<span class="spacer"></span><button class="btn primary" data-act="next" data-i="${i}">Next exercise ›</button></div>`;
   }
   return `<div class="ex-open" data-card="${i}">
-    <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}</div>
+    <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}${photoTag(exById(e.exId))}</div>
       ${e.hint ? `<div class="hint">${esc(e.hint)}</div>` : ''}
       ${lastLine ? `<div class="last">${lastLine}</div>` : '<div class="last">No earlier record yet</div>'}</div>
       <div class="row">${e.optional ? `<button class="btn small" data-act="notToday" data-i="${i}">Not today</button>` : ''}${load}
@@ -764,7 +854,7 @@ function renderExercises() {
     const ex = exById(it.exId);
     const tags = (it.hold ? '<span class="tag">on hold</span>' : '') + (it.optional ? '<span class="tag">optional</span>' : '') + (ex.sides === 'lr' ? '<span class="tag">L + R</span>' : '');
     return `<div class="lrow ${it.hold ? 'hold' : ''} ${ui.exSel === it.exId ? 'sel' : ''}" draggable="true" data-drag="${it.exId}" data-act="exSel" data-ex="${it.exId}">
-      <span class="grip" title="Drag to reorder">⋮⋮</span><span class="nm">${esc(ex.name)}${tags}</span><span class="sm">${esc(planText(it, ex))}</span></div>`;
+      <span class="grip" title="Drag to reorder">⋮⋮</span><span class="nm">${esc(ex.name)}${tags}${photoTag(ex)}</span><span class="sm">${esc(planText(it, ex))}</span></div>`;
   }).join('');
   const retired = db.exercises.filter(e => e.status === 'retired');
   const ret = `<h2 style="margin-top:28px"><button class="btn small" data-act="toggleRetired">${ui.showRetired ? '▾' : '▸'} Retired (${retired.length})</button></h2>
@@ -791,6 +881,9 @@ function editPanel(g, v) {
   return `<div class="card">
     <div class="field"><label>Name</label><input type="text" data-d="name" value="${esc(d.name)}"></div>
     <div class="field"><label>Hint under the name</label><input type="text" data-d="hint" value="${esc(d.hint)}" placeholder="e.g. slow descent"></div>
+    <div class="field"><label>Photo (a reminder, shown when you tap the Photo tag)</label><div class="row">
+      ${ex.photo ? `<button class="btn small" data-act="photoShow" data-ex="${ex.id}">📷 View</button><button class="btn small" data-act="photoPick" data-ex="${ex.id}">Change photo</button><button class="btn small" data-act="photoRemove" data-ex="${ex.id}">Remove</button>`
+        : `<button class="btn small" data-act="photoPick" data-ex="${ex.id}">+ Add photo</button>`}</div></div>
     <div class="field"><label>Measured in</label><div class="seg">${[['kg', 'kg'], ['springs', 'Springs'], ['bw', 'Body weight']].map(([k, l]) =>
       `<button class="${d.measure === k ? 'on' : ''}" data-act="dMeasure" data-k="${k}">${l}</button>`).join('')}</div></div>
     ${load}
@@ -871,7 +964,8 @@ async function saveFile(name, blob, types) {
   return true;
 }
 async function backup() {
-  const blob = new Blob([JSON.stringify(exportObj())], { type: 'application/json' });
+  const obj = exportObj(); obj.photos = await photosForBackup();
+  const blob = new Blob([JSON.stringify(obj)], { type: 'application/json' });
   const ok = await saveFile(`fitness-backup-${isoDate()}.json`, blob, [{ description: 'Fitness backup', accept: { 'application/json': ['.json'] } }]);
   if (ok) { db.settings.lastBackup = nowISO(); save(); render(); toast('Backup saved. Keep it in your OneDrive folder.'); }
 }
@@ -921,6 +1015,7 @@ function pickRestore() {
       let data;
       try { data = JSON.parse(text); } catch (e) { throw new Error(`"${f.name}" is not a Fitness Tracker backup. Choose a file that ends in .json, such as fitness-backup-2026-12-07.json or fitness-data.json.`); }
       const n = mergeIn(data);
+      for (const [id, d] of Object.entries(data.photos || {})) if (typeof d === 'string' && d.startsWith('data:image/') && !(await getPhoto(id))) await putPhoto(id, d);
       await flush(); render();
       modal(`<h2>Loaded</h2><p>${n.sessions} sessions, ${n.exercises} exercises and ${n.groups} groups added or updated. Nothing was deleted.</p><div class="actions"><button class="btn primary" data-act="closeModal">OK</button></div>`);
     } catch (e) { modal(`<h2>Could not load that file</h2><p class="muted">${esc(e.message)}</p><div class="actions"><button class="btn" data-act="closeModal">OK</button></div>`); }
@@ -1217,6 +1312,9 @@ const A = {
   theme(b) { db.settings.theme = b.dataset.k; applyTheme(); save(); render(); },
   testBeep() { softBeep(); },
   backup, restore: pickRestore,
+  photoShow(b) { showPhoto(b.dataset.ex); },
+  photoPick(b) { pickPhoto(b.dataset.ex); },
+  photoRemove(b) { removePhoto(b.dataset.ex); },
   dismissInstall() { $('#installNote').hidden = true; sessionStorage.setItem('ft-noinstall', '1'); }
 };
 function gv() { const g = groupById(ui.exGroup); return [g, g.variations.find(x => x.id === ui.exVar)]; }
@@ -1338,6 +1436,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
   if (db.current) { ui.page = 'workout'; ui.open = firstOpen(db.current); }
   render();
   $('#loading').remove();
+  tidyPhotos().catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches || navigator.standalone;
   if (!standalone && !sessionStorage.getItem('ft-noinstall')) {
