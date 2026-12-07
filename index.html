@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en-AU" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0e1117">
+<title>Fitness Tracker</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fitness">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="loading" class="loading">
+  <div class="loading-ring"></div>
+  <div class="loading-text">Fitness Tracker</div>
+</div>
+<div id="installNote" class="install-note" hidden></div>
+<div class="shell">
+  <nav id="side" class="side">
+    <div class="brand">Fitness Tracker</div>
+    <button data-nav="today">Today</button>
+    <button data-nav="progress">Progress</button>
+    <button data-nav="history">History</button>
+    <button data-nav="exercises">Exercises</button>
+    <button data-nav="settings">Settings</button>
+  </nav>
+  <main id="main" class="main"></main>
+</div>
+<div id="modal" class="modal-wrap" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
