@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.1.0';
+const VERSION = '4.2.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -121,7 +121,7 @@ async function tidyPhotos() {
 }
 function photoTag(ex) { return ex && ex.photo ? `<button class="ptag" data-act="photoShow" data-ex="${ex.id}" title="Show photo">📷 Photo</button>` : ''; }
 function blankDb() {
-  return { format: 1, exercises: [], groups: [], sessions: [], changes: [], current: null, sync: null,
+  return { format: 1, exercises: [], groups: [], sessions: [], changes: [], daysoff: [], current: null, sync: null,
     settings: { theme: 'dark', volume: 0.6, lastBackup: null } };
 }
 let db = blankDb();
@@ -165,28 +165,21 @@ function lastDone(groupId) {
 }
 function sessionSort(a, b) { return a.date === b.date ? (a.finishedAt || 0) - (b.finishedAt || 0) : (a.date < b.date ? -1 : 1); }
 
-function upNext() {
+function upNextFrom(ss) {
   const gs = groupsSorted().filter(g => g.variations.length);
   if (!gs.length) return null;
-  const ss = liveSessions().sort(sessionSort);
   const last = ss[ss.length - 1];
   const between = gs.find(g => g.between);
   const others = gs.filter(g => !g.between);
-  const oldest = list => list.slice().sort((a, b) => (lastDone(a.id) || '') < (lastDone(b.id) || '') ? -1 : 1)[0];
+  const done = id => { let b = ''; for (const x of ss) if (x.groupId === id && x.date > b) b = x.date; return b; };
+  const oldest = list => list.slice().sort((a, b) => done(a.id) < done(b.id) ? -1 : 1)[0];
   if (!last) return between || gs[0];
   const lg = groupById(last.groupId);
   if (between && (!lg || !lg.between)) return between;
   return oldest(others.length ? others : gs);
 }
-function streak() {
-  const days = new Set(liveSessions().map(s => s.date));
-  let d = new Date();
-  if (!days.has(isoDate(d))) d.setDate(d.getDate() - 1);
-  let n = 0;
-  while (days.has(isoDate(d))) { n++; d.setDate(d.getDate() - 1); }
-  return n;
-}
-
+// skipped days count as used, so they are part of the order
+function upNext() { return upNextFrom(orderEvents()); }
 /* value colours from the Excel file */
 function valClass(v, t, easy) {
   if (v == null || v === '' || t == null) return '';
@@ -300,7 +293,16 @@ function renderToday() {
   const v = curVar(g);
   const items = visibleItems(v).filter(it => !it.hold);
   const ld = lastDone(g.id);
-  const st = streak();
+  const t = isoDate(), away = awayOn(t);
+  if (away) {
+    const back = upNext();
+    return `<div class="page today"><div class="upnext">AWAY</div>
+      <div class="ring away" style="--c:#6e7681"><div class="gname">Away until</div><div class="vname">${fmtDate(away.to)}</div>
+      <button class="start" data-act="backEarly">I'm back early</button></div>
+      <div class="meta">${esc(doReason(away))}${away.note ? ' · ' + esc(away.note) : ''}${back ? ` · ${esc(back.name)} is up next when you are back` : ''}</div>
+      <div class="doline muted"><button data-act="doEdit" data-id="${away.id}">Change</button></div></div>`;
+  }
+  const off = dayOffOn(t);
   const pills = groupsSorted().filter(x => x.id !== g.id).map(x =>
     `<button class="pill" style="--c:${x.color}" data-act="pickGroup" data-g="${x.id}">${esc(x.short || x.name)} · ${agoText(lastDone(x.id))}</button>`).join('');
   const vBtn = g.variations.length > 1
@@ -316,7 +318,8 @@ function renderToday() {
     </div>
     <div class="meta">${items.length} exercises · last done ${ld ? fmtDate(ld) : 'never'}</div>
     ${pills ? `<div class="choose">or choose another</div><div class="pills">${pills}</div>` : ''}
-    ${st > 1 ? `<div class="streak">★ ${st} days in a row</div>` : ''}
+    ${off ? `<div class="doline muted">Today: ${esc(doWhatText(off))} (${esc(doReason(off))}${off.note ? ': ' + esc(off.note) : ''}) · <button data-act="doEdit" data-id="${off.id}">Change</button></div>`
+      : `<div class="dobtn-wrap"><button class="btn dobtn" data-act="dayOff">⏸ Not training today</button></div>`}
     ${needBackup ? `<div class="backup-hint muted">Last backup: ${lb ? fmtDate(lb.slice(0, 10)) : 'never'}. <button data-act="backup">Back up to OneDrive now</button></div>` : ''}
   </div>`;
 }
@@ -914,21 +917,167 @@ function renderProgress() {
     </div></div></div>`;
 }
 
+/* ================= Days off and away (4.2) ================= */
+// A day off is its own record (kind 'dayoff'), never a session, so Progress, totals and verdicts are not affected.
+// { id, kind: 'day' | 'away', from, to, groupId (workout that was due), choice: 'move' | 'skip', reason, note, updated, deleted }
+// 'skip' = the due workout counts as used for the order (Up next moves on). 'move' and away = the order waits.
+const DO_REASONS = [['injury', 'Injury'], ['sick', 'Sick'], ['activity', 'Other activity'], ['rest', 'Rest / tired'], ['other', 'Other']];
+const AWAY_REASONS = [['holiday', 'Holiday, no equipment'], ['sick', 'Sick'], ['injury', 'Injury'], ['other', 'Other']];
+const liveDaysOff = () => (db.daysoff || []).filter(d => !d.deleted);
+function addDays(s, n) { const d = parseISO(s); d.setDate(d.getDate() + n); return isoDate(d); }
+function doReason(d) { return ((d.kind === 'away' ? AWAY_REASONS : DO_REASONS).find(r => r[0] === d.reason) || [0, ''])[1]; }
+function doDays(d) { return d.kind === 'away' ? daysBetween(d.from, d.to) + 1 : 1; }
+function awayOn(date) { return liveDaysOff().find(d => d.kind === 'away' && d.from <= date && d.to >= date); }
+function dayOffOn(date) { return liveDaysOff().find(d => d.kind === 'day' && d.from === date); }
+// sessions plus skipped days, for working out the order
+function orderEvents(extra) {
+  const sk = liveDaysOff().filter(d => d.kind === 'day' && d.choice === 'skip').map(d => ({ groupId: d.groupId, date: d.from, finishedAt: Date.parse(d.created || d.updated) || 0 }));
+  return liveSessions().concat(sk, extra || []).sort(sessionSort);
+}
+function doWhatText(d) {
+  const g = groupById(d.groupId), n = g ? (g.short || g.name) : 'Workout';
+  if (d.kind === 'away') return `${doDays(d)} day${doDays(d) === 1 ? '' : 's'}`;
+  return d.choice === 'skip' ? `${n} skipped` : `${n} moved to tomorrow`;
+}
+function recentActivities() {
+  const seen = [];
+  for (const d of liveDaysOff().slice().sort((a, b) => (b.updated || '').localeCompare(a.updated || ''))) {
+    if (d.reason !== 'activity' || !d.note) continue;
+    const w = d.note.split(/[,.;(]/)[0].trim();
+    if (w && w.length <= 24 && !seen.some(x => x.toLowerCase() === w.toLowerCase())) seen.push(w);
+    if (seen.length >= 4) break;
+  }
+  return seen;
+}
+function dayOffOpen(opts) {
+  const t = isoDate(), g = upNext();
+  ui.dOff = Object.assign({ id: null, tab: 'day', date: t, groupId: g ? g.id : null, reason: null, note: '', choice: 'skip',
+    awayMode: 'until', until: addDays(t, 7), from: addDays(t, -7), to: addDays(t, -1), fromHistory: false }, opts || {});
+  dayOffModal();
+}
+function dayOffEdit(id) {
+  const d = (db.daysoff || []).find(x => x.id === id); if (!d) return;
+  ui.dOff = { id: d.id, tab: d.kind, date: d.from, groupId: d.groupId, reason: d.reason, note: d.note || '', choice: d.choice || 'move',
+    awayMode: 'was', until: d.to, from: d.from, to: d.to, fromHistory: true };
+  dayOffModal();
+}
+function dayOffRead() {
+  const o = ui.dOff; if (!o) return;
+  document.querySelectorAll('#modal [data-dof]').forEach(i => { o[i.dataset.dof] = i.value; });
+}
+function dayOffModal() {
+  const o = ui.dOff, t = isoDate();
+  const chip = (list, cur) => list.map(([k, l]) => `<button class="chip ${cur === k ? 'on' : ''}" data-act="doSet" data-k="reason" data-v="${k}">${l}</button>`).join('');
+  // only the title line is clickable, so the date boxes inside still open their pickers
+  const opt = (k, v, on, title, sub, extra) => `<div class="doopt ${on ? 'on' : ''}"><div class="dohead"><button class="dopick" data-act="doSet" data-k="${k}" data-v="${v}"><span class="dodot"></span><b>${title}</b></button>${extra || ''}</div>${sub ? `<div class="muted dosub">${sub}</div>` : ''}</div>`;
+  const tabs = o.id ? '' : `<div class="seg" style="margin:4px 0 16px"><button class="${o.tab === 'day' ? 'on' : ''}" data-act="doSet" data-k="tab" data-v="day">${o.fromHistory ? 'One day' : 'Today only'}</button><button class="${o.tab === 'away' ? 'on' : ''}" data-act="doSet" data-k="tab" data-v="away">Away for a few days</button></div>`;
+  let body;
+  if (o.tab === 'day') {
+    const g = groupById(o.groupId);
+    const showDate = o.fromHistory || o.date !== t;
+    const dateRow = showDate ? `<div class="dogrid"><span class="muted">Date</span><input type="date" data-dof="date" value="${o.date}" max="${t}">
+      <span class="muted">Workout that was due</span><select data-dof="groupId">${groupsSorted().map(x => `<option value="${x.id}" ${x.id === o.groupId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : '';
+    const recent = recentActivities();
+    const rc = o.reason === 'activity' && recent.length ? ` · recent: ${recent.map(w => `<button class="chip mini" data-act="doNote" data-v="${esc(w)}">${esc(w)}</button>`).join(' ')}` : '';
+    let nextTxt = '';
+    if (g && o.date === t && !o.id) {
+      const after = upNextFrom(orderEvents([{ groupId: g.id, date: t, finishedAt: Date.now() }]));
+      nextTxt = after ? `${esc(after.name)} is up next tomorrow${after.id !== g.id && !g.between ? `, ${esc(g.short || g.name)} comes round again later` : ''}` : '';
+    }
+    body = `${dateRow}<div class="muted" style="margin-bottom:6px">Why?</div><div class="chips">${chip(DO_REASONS, o.reason)}</div>
+      <div class="muted" style="margin:14px 0 6px">Note (optional)${rc}</div>
+      <div class="field"><input type="text" data-dof="note" value="${esc(o.note)}" placeholder="${o.reason === 'activity' ? 'e.g. Hike, 14 km, 4 hrs' : 'e.g. sore right knee'}" maxlength="140"></div>
+      ${g ? `<div class="muted" style="margin:16px 0 8px">What happens to <b style="color:${g.color}">${esc(g.name)}</b>?</div>
+      ${opt('choice', 'move', o.choice === 'move', 'Move to tomorrow', o.date === t && !o.id ? `${esc(g.name)} is up next tomorrow` : 'It waits a day, then the order carries on')}
+      ${opt('choice', 'skip', o.choice === 'skip', 'Skip to the next one', nextTxt || 'It counts as used, so the order moves on to the next group')}` : ''}`;
+  } else {
+    const n = o.from && o.to && o.to >= o.from ? daysBetween(o.from, o.to) + 1 : 0;
+    const was = o.awayMode === 'was' || !!o.id;
+    body = `${o.id ? '' : opt('awayMode', 'until', !was, 'Away until', 'Set it before you go. Starts today.',
+        `<input type="date" data-dof="until" value="${o.until}" min="${t}">`)}
+      ${opt('awayMode', 'was', was, o.id ? 'Away' : 'I was away', `${o.id ? '' : 'Fill it in when you are back. '}${n ? n + ' day' + (n === 1 ? '' : 's') + '.' : ''}`,
+        `</div><div class="row dorow" style="margin:8px 0 0 26px"><span class="muted">from</span><input type="date" data-dof="from" value="${o.from}"><span class="muted">to</span><input type="date" data-dof="to" value="${o.to}">`)}
+      <div class="muted" style="margin:16px 0 6px">Why?</div><div class="chips">${chip(AWAY_REASONS, o.reason)}</div>
+      <div class="muted" style="margin:14px 0 6px">Note (optional)</div>
+      <div class="field"><input type="text" data-dof="note" value="${esc(o.note)}" placeholder="e.g. a few ab sessions, 3 hikes" maxlength="140"></div>
+      <div class="muted" style="font-size:13.5px;margin-top:12px">The workout order carries on where it stopped.</div>`;
+  }
+  modal(`<div class="dayoff"><h2 style="margin-bottom:6px">${o.id ? (o.tab === 'away' ? 'Away' : 'Day off') : o.fromHistory ? 'Add a day off' : 'Not training today'}</h2>${tabs}${body}
+    <div class="actions">${o.id ? '<button class="btn danger" data-act="doDelete" style="margin-right:auto">Delete</button>' : ''}<button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="doSave">Save</button></div></div>`);
+}
+function dayOffSave() {
+  dayOffRead();
+  const o = ui.dOff, t = isoDate();
+  if (!o.reason) { toast('Pick a reason first'); return; }
+  let rec;
+  if (o.tab === 'day') {
+    if (!o.date) { toast('Pick a date'); return; }
+    rec = { kind: 'day', from: o.date, to: o.date, groupId: o.groupId, choice: o.choice, reason: o.reason, note: (o.note || '').trim() };
+  } else {
+    const was = o.awayMode === 'was' || !!o.id;
+    const from = was ? o.from : t, to = was ? o.to : o.until;
+    if (!from || !to || to < from) { toast('The end date must be on or after the start date'); return; }
+    rec = { kind: 'away', from, to, groupId: (upNext() || {}).id || null, choice: 'move', reason: o.reason, note: (o.note || '').trim() };
+  }
+  if (!db.daysoff) db.daysoff = [];
+  if (o.id) {
+    const d = db.daysoff.find(x => x.id === o.id);
+    Object.assign(d, rec, { kind: d.kind, groupId: d.kind === 'away' ? d.groupId : rec.groupId, updated: nowISO() });
+  } else {
+    if (rec.kind === 'day') { const old = dayOffOn(rec.from); if (old) { old.deleted = true; old.updated = nowISO(); } }
+    db.daysoff.push(Object.assign({ id: uid() }, rec, { created: nowISO(), updated: nowISO() }));
+  }
+  ui.dOff = null; closeModal(); save(); render();
+  toast(o.id ? 'Changes saved' : rec.kind === 'away' ? `Away saved: ${fmtDate(rec.from)} to ${fmtDate(rec.to)}` : 'Day off saved');
+}
+function dayOffDelete(id) {
+  const d = (db.daysoff || []).find(x => x.id === id); if (!d) return;
+  d.deleted = true; d.updated = nowISO(); ui.dOff = null; closeModal(); save(); render();
+  toast(`Deleted ${d.kind === 'away' ? 'away' : 'day off'}, ${fmtDate(d.from)}`, () => { d.deleted = false; d.updated = nowISO(); save(); render(); });
+}
+function backEarly() {
+  const a = awayOn(isoDate()); if (!a) return;
+  const old = a.to, y = addDays(isoDate(), -1);
+  if (y < a.from) a.deleted = true; else a.to = y;
+  a.updated = nowISO(); save(); render();
+  toast('Welcome back', () => { a.to = old; a.deleted = false; a.updated = nowISO(); save(); render(); });
+}
+// Starting a workout on a day marked off cancels it (today's day off goes; an away period ends yesterday).
+function cancelDayOffForWorkout() {
+  const t = isoDate();
+  const d = dayOffOn(t); if (d) { d.deleted = true; d.updated = nowISO(); }
+  const a = awayOn(t); if (a) { const y = addDays(t, -1); if (y < a.from) a.deleted = true; else a.to = y; a.updated = nowISO(); }
+}
+
 /* ================= History ================= */
 function renderHistory() {
   if (ui.hOpen) return renderHistoryDetail();
   const gs = groupsSorted();
   const filt = `<div class="filters"><button class="fpill ${ui.hFilter === 'all' ? 'on' : ''}" data-act="hFilter" data-g="all">All</button>${gs.map(g =>
     `<button class="fpill ${ui.hFilter === g.id ? 'on' : ''}" style="--c:${g.color}" data-act="hFilter" data-g="${g.id}">${esc(g.short || g.name)}</button>`).join('')}
-    <span class="spacer"></span><button class="btn small" data-act="healthExport" title="A summary file for your Claude health project">Health export</button><button class="btn small" data-act="exportXlsx">Export to Excel</button></div>`;
+    <span class="spacer"></span><button class="btn small dashed" data-act="dayOffAdd">+ Add a day off</button><button class="btn small" data-act="healthExport" title="A summary file for your Claude health project">Health export</button><button class="btn small" data-act="exportXlsx">Export to Excel</button></div>`;
   const ss = liveSessions().filter(s => ui.hFilter === 'all' || s.groupId === ui.hFilter).sort(sessionSort).reverse();
+  const dos = liveDaysOff().filter(d => ui.hFilter === 'all' || (d.kind === 'day' && d.groupId === ui.hFilter));
+  // sessions and days off together, newest first (an away period sits at its last day)
+  const items = ss.map(s => ({ date: s.date, s })).concat(dos.map(d => ({ date: d.to, d })))
+    .sort((a, b) => a.date === b.date ? (a.d ? -1 : 1) - (b.d ? -1 : 1) : (a.date < b.date ? 1 : -1));
   let lastM = '', rows = '', mi = -1;
   const perMonth = {};
-  for (const x of ss) { const d = parseISO(x.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; perMonth[m] = (perMonth[m] || 0) + 1; }
-  for (const s of ss) {
-    const d = parseISO(s.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  for (const x of items) { const d = parseISO(x.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; perMonth[m] = (perMonth[m] || 0) + 1; }
+  for (const it of items) {
+    const d = parseISO(it.date), m = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
     if (m !== lastM) { mi++; rows += hd('history', m, '#8b93a6', m, perMonth[m], mi >= 2); lastM = m; }
     if (folded('history', m, mi >= 2)) continue;
+    if (it.d) {
+      const o = it.d, g = groupById(o.groupId);
+      const right = o.kind === 'away' ? doWhatText(o) : `<span style="color:${g ? g.color : 'inherit'}">${esc(g ? (g.short || g.name) : 'Workout')}</span> ${o.choice === 'skip' ? 'skipped' : 'moved to tomorrow'}`;
+      rows += `<button class="hrow dayoff-row" data-act="doEdit" data-id="${o.id}"><span class="bar"></span>
+        <span class="d">${fmtDate(o.to)}</span>
+        <span><span>${o.kind === 'away' ? 'Away' : 'Day off'}</span> <span class="g">· ${esc(doReason(o))}${o.kind === 'away' ? ` · ${shortDate(o.from)} to ${shortDate(o.to)}` : ''}${o.note ? ' · ' + esc(o.note) : ''}</span></span>
+        <span class="n">${right}</span></button>`;
+      continue;
+    }
+    const s = it.s;
     const g = groupById(s.groupId);
     const c = sessionCounts(s);
     rows += `<button class="hrow" style="--c:${g ? g.color : '#888'}" data-act="hOpen" data-id="${s.id}"><span class="bar"></span>
@@ -936,7 +1085,8 @@ function renderHistory() {
       <span><span>${esc(s.groupName)}</span> <span class="g">· ${esc(s.variationName)}${s.readiness ? ` · ready ${s.readiness}/5` : ''}</span>${s.easy ? '<span class="tag easy">Easy day</span>' : ''}${s.imported ? '<span class="tag xl">from Excel</span>' : ''}</span>
       <span class="n">${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}</span></button>`;
   }
-  return `<div class="page"><h1>History</h1><p class="sub">${ss.length} sessions</p>${filt}${ss.length ? foldTools('history') : ''}<div class="hlist">${rows || '<div class="muted">Nothing yet.</div>'}</div></div>`;
+  const nOff = dos.reduce((n, d) => n + doDays(d), 0);
+  return `<div class="page"><h1>History</h1><p class="sub">${ss.length} sessions${nOff ? ` · ${nOff} day${nOff === 1 ? '' : 's'} off` : ''}</p>${filt}${items.length ? foldTools('history') : ''}<div class="hlist">${rows || '<div class="muted">Nothing yet.</div>'}</div></div>`;
 }
 function renderHistoryDetail() {
   const s = db.sessions.find(x => x.id === ui.hOpen);
@@ -1094,7 +1244,7 @@ function renderSettings() {
 /* ================= Backup / restore / merge ================= */
 function exportObj() {
   return { app: 'fitness-tracker', kind: 'backup', format: 1, exported: nowISO(), version: VERSION,
-    exercises: db.exercises, groups: db.groups, sessions: db.sessions, changes: db.changes, current: db.current };
+    exercises: db.exercises, groups: db.groups, sessions: db.sessions, changes: db.changes, daysoff: db.daysoff || [], current: db.current };
 }
 async function saveFile(name, blob, types) {
   if (window.showSaveFilePicker) {
@@ -1131,6 +1281,11 @@ function mergeIn(data) {
   for (const s of data.sessions || []) {
     const i = db.sessions.findIndex(x => x.id === s.id);
     if (i < 0) { db.sessions.push(s); n.sessions++; } else if (newer(s, db.sessions[i])) { db.sessions[i] = s; n.sessions++; }
+  }
+  if (!db.daysoff) db.daysoff = [];
+  for (const d of data.daysoff || []) {
+    const i = db.daysoff.findIndex(x => x.id === d.id);
+    if (i < 0) db.daysoff.push(d); else if (newer(d, db.daysoff[i])) db.daysoff[i] = d;
   }
   const have = new Set(db.changes.map(c => c.id));
   for (const c of data.changes || []) if (!have.has(c.id)) db.changes.push(c);
@@ -1175,7 +1330,7 @@ function pickRestore() {
 /* The Google Sheet (with its Apps Script web app) sits between the computers. Each record has an id and an
    "updated" time; the newest change wins; deleted things are kept as hidden markers. Each computer remembers
    a fingerprint of every record as last synced, so any change made here is noticed and sent. */
-const SYNC_KINDS = [['group', 'groups'], ['exercise', 'exercises'], ['session', 'sessions'], ['change', 'changes']];
+const SYNC_KINDS = [['group', 'groups'], ['exercise', 'exercises'], ['session', 'sessions'], ['change', 'changes'], ['dayoff', 'daysoff']];
 const SYNC = { busy: false, again: false, timer: null, last: 0, state: 'idle', err: '', pending: false, pumping: false };
 const syncCfg = () => db.sync || null;
 const SCRIPT_BASE = (location.hostname === 'localhost' && localStorage.getItem('ft.testBase')) || 'https://script.google.com/macros/s/';
@@ -1287,6 +1442,7 @@ async function syncNow(manual, hidden) {
   if (res.ok) {
     const H = cfg.h;
     for (const p of push) {
+      if (p.kind === 'dayoff' && !(res.ver >= 3)) continue;   // an older script drops days off: keep them waiting until it is updated   // an older script drops days off: keep them waiting until it is updated
       const arr = SYNC_KINDS.find(x => x[0] === p.kind)[1];
       const r = db[arr].find(x => x.id === p.rec.id);
       if (r && JSON.stringify(r) === JSON.stringify(p.rec)) H[p.k] = { f: fp(JSON.stringify(r)), u: r.updated };
@@ -1305,8 +1461,8 @@ async function syncNow(manual, hidden) {
       changed++;
     }
     cfg.cursor = Number(res.cursor) || cfg.cursor; cfg.last = Date.now();
-    const calBefore = JSON.stringify(cfg.cal || null); cfg.cal = res.cal || null;
-    if (ui.page === 'settings' && JSON.stringify(cfg.cal) !== calBefore && !changed) { const el = $('#calLine'); if (el) el.outerHTML = calLine(); }
+    const calBefore = JSON.stringify([cfg.cal || null, !!cfg.oldScript]); cfg.cal = res.cal || null; cfg.oldScript = !(res.ver >= 3);
+    if (ui.page === 'settings' && JSON.stringify([cfg.cal, !!cfg.oldScript]) !== calBefore && !changed) { const el = $('#calLine'); if (el) el.outerHTML = calLine(); }
     await IDB.set('db', db).catch(() => {});
     syncState('ok');
     if (changed) safeRender();
@@ -1395,6 +1551,7 @@ function calLine() {
   else if (c.off) t = '<span class="muted">Google Calendar entry is off (run calendarOn in Apps Script to start it again).</span>';
   else if (c.none) t = '<span class="muted">Google Calendar: nothing up next yet.</span>';
   else t = `<span>📅 Google Calendar: <b>${esc(c.title)}</b> on ${esc(fmtDate(c.day))}. It moves by itself.</span>`;
+  if ((syncCfg() || {}).oldScript) t += '<br><span class="sync-err-text">Days off are not syncing yet: update the Google script to version 3 (see the guide, "Update the script"). They are kept here and go across once it is updated.</span>';
   return `<p id="calLine" style="margin:0 0 12px">${t}</p>`;
 }
 function syncCard() {
@@ -1466,11 +1623,15 @@ function healthMarkdown() {
   L.push('- **Set results:** "15/15" = done 15, target 15. P = stopped because of pain, S = skipped, with the reason given. "extra" = a set added on the day beyond the plan; "bonus" = an optional extra set.');
   L.push('- **Easy day** = a lighter day chosen at the start; shortfalls are not misses. **Readiness** = how ready John felt, 1 (flat) to 5 (great).');
   L.push('- **Source:** every session in the logs is marked "app" or "from Excel".');
-  L.push('- **Companion files:** fitness-health-sets-DATE.csv (one row per set, per side for L and R) and fitness-health-sessions-DATE.csv (one row per session) hold the same data for calculations, linked by session_id. Empty columns are things the app does not record yet.');
+  L.push('- **Companion files:** fitness-health-sets-DATE.csv (one row per set, per side for L and R) and fitness-health-sessions-DATE.csv (one row per session, plus one row per day off with day_type day_off or away) hold the same data for calculations, linked by session_id. Empty columns are things the app does not record yet.');
   L.push('- **How sets are done:** one weight per exercise for the whole session. Sets are taken to or close to failure, so later sets having fewer reps than the first is expected and is not a decline. Effort per set (reps in reserve) is not recorded; treat it as about 0 to 1. A heavier weight with fewer reps can look like less total work at first.');
+  L.push('- **Days off:** a day John chose not to train is recorded with a reason (injury, sick, other activity such as a hike, rest/tired, other) and an optional note. "Skipped" = the workout that was due counted as used and the order moved on (for example a long hike on leg day, so no legs that day or the next). "Moved" = the same workout waited until the next day. **Away** = several days without equipment (holiday) or ill, one entry with a start and end date; workouts done while away are not logged one by one, the note may summarise them. Days with no session and no day off are ordinary rest days.');
   L.push('- **Pain recording:** low-level pain is normal for John during most exercises and is not logged, on purpose, to keep workouts quick. Only pain that gets worse or stops a set is recorded (set status pain, with where and what in the note). So the pain_ and dizzy columns in the sessions CSV are left empty, and a session with no pain marks means nothing out of the ordinary, not zero pain.');
   L.push('');
 
+  // days off, one item per day (an away period gives one per day)
+  const offDays = [];
+  for (const d of liveDaysOff()) for (let x = d.from; x <= d.to; x = addDays(x, 1)) offDays.push({ date: x, rec: d });
   // ---- headline: last 4 weeks vs the 4 before
   const inWin = (s, a, b) => { const t = parseISO(s.date).getTime(); return t > now - a * DAY && t <= now - b * DAY; };
   const A = appS.filter(s => inWin(s, 28, -1)), B = appS.filter(s => inWin(s, 56, 28));
@@ -1492,6 +1653,7 @@ function healthMarkdown() {
     L.push(`| **${md(hN)} (aim: hold steady)** total work | ${Math.round(work(hold(A)))} | ${Math.round(work(hold(B)))} | ${pct(work(hold(A)), work(hold(B)))} |`);
   }
   L.push(`| Easy days | ${A.filter(s => s.easy).length} | ${B.filter(s => s.easy).length} | |`);
+  L.push(`| Days off (recorded, incl. away) | ${offDays.filter(o => inWin(o, 28, -1)).length} | ${offDays.filter(o => inWin(o, 56, 28)).length} | |`);
   const rd = ss => { const v = ss.filter(s => s.readiness).map(s => s.readiness); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length) : '–'; };
   L.push(`| Average readiness (1 to 5) | ${rd(A)} | ${rd(B)} | |`);
   L.push(`| Sets stopped for pain | ${painSets(A)} | ${painSets(B)} | |`);
@@ -1559,14 +1721,28 @@ function healthMarkdown() {
   if (onHold.length) L.push(`**On hold now:** ${md([...new Set(onHold)].join(', '))}.`, '');
   if (retired.length) L.push(`**Retired (stopped for good):** ${md(retired.join(', '))}.`, '');
 
+  // ---- days off and away
+  L.push('## Days off and away (oldest first)', '');
+  const dl = liveDaysOff().sort((a, b) => a.from < b.from ? -1 : 1);
+  if (!dl.length) L.push('None recorded yet. Days off can be recorded from version 4.2 of the app (December 2026); earlier gaps are simply rest days or unknown.', '');
+  else {
+    L.push('| Date | Type | Days | Workout that was due | What happened to it | Reason | Note |', '|---|---|---|---|---|---|---|');
+    for (const d of dl) {
+      const g = groupById(d.groupId);
+      L.push(`| ${d.kind === 'away' ? `${fmtD(d.from)} to ${fmtD(d.to)}` : fmtD(d.from)} | ${d.kind === 'away' ? 'Away' : 'Day off'} | ${doDays(d)} | ${d.kind === 'away' ? '' : md(g ? g.name : '')} | ${d.kind === 'away' ? 'order waited' : d.choice === 'skip' ? 'skipped (order moved on)' : 'moved to the next day'} | ${md(doReason(d))} | ${md(d.note || '')} |`);
+    }
+    const by = {}; for (const o of offDays) { const r = doReason(o.rec); by[r] = (by[r] || 0) + 1; }
+    L.push('', `**Total:** ${offDays.length} day${offDays.length === 1 ? '' : 's'} off (${Object.entries(by).map(([k, n]) => `${k.toLowerCase()} ${n}`).join(', ')}).`, '');
+  }
+
   // ---- monthly overview
   // ---- week by week (last 12 weeks, Monday to Sunday)
   const wkStart = d => { const t = parseISO(d); t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return t; };
   const thisMon = wkStart(isoDate());
   L.push('## Week by week (last 12 weeks, Monday to Sunday, newest first)', '');
   L.push('Pain and skipped sets count app sessions only ("–" = all sessions that week came from Excel).', '');
-  L.push(`| Week starting | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | ${md(gN)} reps | ${md(gN)} work | ${hN ? md(hN) + ' reps | ' : ''}Easy days | Pain sets | Skipped sets |`);
-  L.push('|' + '---|'.repeat(gs.length + 8 + (hN ? 1 : 0)));
+  L.push(`| Week starting | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | ${md(gN)} reps | ${md(gN)} work | ${hN ? md(hN) + ' reps | ' : ''}Easy days | Days off | Pain sets | Skipped sets |`);
+  L.push('|' + '---|'.repeat(gs.length + 9 + (hN ? 1 : 0)));
   for (let w = 0; w < 12; w++) {
     const st0 = new Date(thisMon); st0.setDate(st0.getDate() - 7 * w);
     const en0 = new Date(st0); en0.setDate(en0.getDate() + 7);
@@ -1574,21 +1750,21 @@ function healthMarkdown() {
     const ap = ss.filter(s => !s.imported), nImp = ss.length - ap.length;
     const src = !ss.length ? '–' : !nImp ? 'app' : !ap.length ? 'Excel' : `${ap.length} app, ${nImp} Excel`;
     const lbl = `${st0.getDate()} ${MON[st0.getMonth()]} ${st0.getFullYear()}`;
-    L.push(`| ${lbl}${w === 0 ? ' (this week, so far)' : ''} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${reps(grow(ss))} | ${Math.round(work(grow(ss)))} | ${hN ? reps(hold(ss)) + ' | ' : ''}${ss.filter(s => s.easy).length} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} |`);
+    L.push(`| ${lbl}${w === 0 ? ' (this week, so far)' : ''} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${reps(grow(ss))} | ${Math.round(work(grow(ss)))} | ${hN ? reps(hold(ss)) + ' | ' : ''}${ss.filter(s => s.easy).length} | ${offDays.filter(o => { const t = parseISO(o.date); return t >= st0 && t < en0; }).length} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} |`);
   }
   L.push('');
 
   L.push('## Month by month', '');
   L.push('Pain and skipped sets count app sessions only ("–" = all sessions that month came from Excel).', '');
-  L.push(`| Month | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | Easy days | Avg readiness | Total reps | Pain sets | Skipped sets | Longest gap (days) |`);
-  L.push('|' + '---|'.repeat(gs.length + 9));
+  L.push(`| Month | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | Easy days | Days off | Avg readiness | Total reps | Pain sets | Skipped sets | Longest gap (days) |`);
+  L.push('|' + '---|'.repeat(gs.length + 10));
   for (const k of months) {
     const ss = all.filter(s => monthKey(s.date) === k);
     let gap = 0; const ds = [...new Set(ss.map(s => s.date))];
     for (let i = 1; i < ds.length; i++) gap = Math.max(gap, daysBetween(ds[i - 1], ds[i]));
     const ap = ss.filter(s => !s.imported), nImp = ss.length - ap.length;
     const src = !nImp ? 'app' : !ap.length ? 'Excel' : `${ap.length} app, ${nImp} Excel`;
-    L.push(`| ${monthName(k)} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${ss.filter(s => s.easy).length} | ${rd(ss)} | ${reps(ss)} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} | ${gap || '–'} |`);
+    L.push(`| ${monthName(k)} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${ss.filter(s => s.easy).length} | ${offDays.filter(o => monthKey(o.date) === k).length} | ${rd(ss)} | ${reps(ss)} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} | ${gap || '–'} |`);
   }
   L.push('');
 
@@ -1665,11 +1841,18 @@ function healthCsvSets() {
   return csvText(rows);
 }
 function healthCsvSessions() {
-  const head = ['date', 'session_id', 'source', 'start_time', 'readiness', 'easy_day', 'pain_L_elbow', 'pain_R_elbow', 'pain_L_wrist', 'pain_R_wrist', 'pain_low_back', 'pain_neck', 'dizzy', 'session_note', 'group', 'variation', 'total_reps'];
-  const rows = [head];
+  const head = ['date', 'session_id', 'source', 'start_time', 'readiness', 'easy_day', 'pain_L_elbow', 'pain_R_elbow', 'pain_L_wrist', 'pain_R_wrist', 'pain_low_back', 'pain_neck', 'dizzy', 'session_note', 'group', 'variation', 'total_reps', 'day_type', 'day_off_reason', 'day_off_workout'];
+  const rows = [];
   for (const s of liveSessions().sort(sessionSort))
-    rows.push([s.date, s.id, s.imported ? 'excel' : 'app', s.imported ? '' : hhmm(s.startedAt), s.readiness ?? '', s.easy ? 'yes' : 'no', '', '', '', '', '', '', '', s.note || '', s.groupName, s.variationName, sessionReps(s)]);
-  return csvText(rows);
+    rows.push([s.date, s.id, s.imported ? 'excel' : 'app', s.imported ? '' : hhmm(s.startedAt), s.readiness ?? '', s.easy ? 'yes' : 'no', '', '', '', '', '', '', '', s.note || '', s.groupName, s.variationName, sessionReps(s), 'workout', '', '']);
+  // days off: one row per day (an away period gives one row for each day), linked by session_id = the day-off id
+  for (const d of liveDaysOff()) {
+    const g = groupById(d.groupId);
+    for (let x = d.from; x <= d.to; x = addDays(x, 1))
+      rows.push([x, d.id, 'app', '', '', '', '', '', '', '', '', '', '', d.note || '', d.kind === 'day' && g ? g.name : '', '', '', d.kind === 'away' ? 'away' : 'day_off', doReason(d).toLowerCase(), d.kind === 'away' ? 'order waited' : d.choice === 'skip' ? 'skipped' : 'moved']);
+  }
+  rows.sort((a, b) => a[0] === b[0] ? 0 : a[0] < b[0] ? -1 : 1);
+  return csvText([head].concat(rows));
 }
 async function healthExport() {
   const txt = healthMarkdown();
@@ -1942,6 +2125,15 @@ const A = {
   cancelEdit() { const id = ui.editDraft.id; ui.editDraft = null; ui.hOpen = id; go('history'); },
   exportXlsx,
   healthExport,
+  // days off (4.2)
+  dayOff() { dayOffOpen(); },
+  dayOffAdd() { const t = isoDate(); dayOffOpen({ fromHistory: true, date: addDays(t, -1), awayMode: 'was' }); },
+  doSet(b) { dayOffRead(); const o = ui.dOff; o[b.dataset.k] = b.dataset.v; if (b.dataset.k === 'tab' && o.tab === 'day' && !o.fromHistory) o.date = isoDate(); dayOffModal(); },
+  doNote(b) { dayOffRead(); ui.dOff.note = b.dataset.v + ', '; dayOffModal(); const i = $('#modal [data-dof=note]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } },
+  doSave() { dayOffSave(); },
+  doDelete() { if (ui.dOff && ui.dOff.id) dayOffDelete(ui.dOff.id); },
+  doEdit(b) { dayOffEdit(b.dataset.id); },
+  backEarly() { backEarly(); },
   // exercises
   exGroup(b) { ui.exGroup = b.dataset.g; ui.exVar = null; ui.exSel = null; ui.exDraft = null; render(); },
   exVar(b) { ui.exVar = b.dataset.v; ui.exSel = null; ui.exDraft = null; render(); },
@@ -2049,6 +2241,7 @@ function begin(gid, readiness) {
   const g = groupById(gid);
   const easy = !!($('#easyStart') && $('#easyStart').checked);
   closeModal();
+  cancelDayOffForWorkout();
   db.current = newSession(g, readiness, easy);
   ui.open = firstOpen(db.current);
   save(); ui.page = 'workout'; render(); $('#main').scrollTop = 0;
@@ -2111,7 +2304,15 @@ document.addEventListener('input', ev => {
     touch(s);
   } else if (t.id === 'vol') { db.settings.volume = Number(t.value); save(); }
 });
-document.addEventListener('change', ev => { if (ev.target.id === 'vol') softBeep(); });
+document.addEventListener('change', ev => {
+  if (ev.target.id === 'vol') softBeep();
+  const k = ev.target.dataset && ev.target.dataset.dof;
+  if (k && ui.dOff && ev.target.type === 'date' || k === 'groupId') {
+    dayOffRead();
+    if (k === 'until') ui.dOff.awayMode = 'until'; else if (k === 'from' || k === 'to') ui.dOff.awayMode = 'was';
+    dayOffModal();
+  }
+});
 document.addEventListener('keydown', ev => {
   if (timer.ringing && (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); stopTimer(); return; }
   if (ev.key === 'Escape' && !$('#modal').hidden) { closeModal(); return; }
@@ -2159,6 +2360,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
     await IDB.open();
     const saved = await IDB.get('db');
     if (saved) db = Object.assign(blankDb(), saved, { settings: Object.assign(blankDb().settings, saved.settings || {}) });
+    if (!Array.isArray(db.daysoff)) db.daysoff = [];
   } catch (e) { console.error(e); }
   for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
   db.exercises.forEach(guessSprType);
