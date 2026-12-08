@@ -363,3 +363,20 @@ body.timer-on .wk-head .inner { gap: 12px; }
 .sess-total .lbl { font-size: 13px; letter-spacing: 2px; color: var(--gc); font-weight: 600; }
 .sess-total .num { font-size: 56px; font-weight: 700; line-height: 1.1; }
 .sess-total .prev { font-size: 13.5px; }
+/* springs in machine colours (4.1): 1 and 4 blue, 2 and 3 yellow */
+.spring.c-b { border-color: #3b82f699; color: #3b82f6; background: transparent; }
+.spring.c-y { border-color: #eab30899; color: #d4a106; background: transparent; }
+.spring.c-b.on { background: #3b82f6; border-color: #3b82f6; color: #0b0d12; }
+.spring.c-y.on { background: #eab308; border-color: #eab308; color: #0b0d12; }
+.sprkg { margin-left: 8px; font-weight: 700; font-size: 15px; white-space: nowrap; }
+.springs.ro .sprkg { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.sprtab { border-collapse: collapse; } .sprtab td, .sprtab th { padding: 4px 14px 4px 0; text-align: left; }
+.sprtab .cb { color: #3b82f6; } .sprtab .cy { color: #d4a106; }
+.sprin { width: 70px; background: var(--input); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.sprtab td { white-space: nowrap; } .sprin { width: 58px; }
+.springs { flex-wrap: wrap; row-gap: 4px; }
+/* optional session note on the finish screen (4.1) */
+.snote { margin-top: 14px; text-align: left; }
+.snote label { display: block; font-size: 13.5px; margin-bottom: 5px; }
+.snote textarea { width: 100%; box-sizing: border-box; background: var(--input); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; font: inherit; color: inherit; resize: vertical; }
+.snote-show { margin-bottom: 10px; }

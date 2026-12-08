@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.0.0';
+const VERSION = '4.1.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -393,7 +393,7 @@ function openCard(s, e, i, g) {
   const editing = !!ui.editDraft;
   let load = '';
   if (e.measure === 'kg') load = `<button class="wpill" data-act="wEdit" data-i="${i}">${esc(e.weightText || (e.weight != null ? fmtNum(e.weight) + ' kg' : 'set kg'))} ▾</button>`;
-  else if (e.measure === 'springs') load = springsHtml(e.springs || [], `data-act="spring" data-i="${i}"`);
+  else if (e.measure === 'springs') load = springsHtml(e.springs || [], `data-act="spring" data-i="${i}"`, false, springKg(e.springs, (exById(e.exId) || {}).springType));
   else load = '<span class="muted" style="font-size:13.5px">body weight</span>';
   const lt = lastTime(e.exId, s.id);
   let lastLine = '';
@@ -437,9 +437,9 @@ function openCard(s, e, i, g) {
       <button class="btn small" data-act="fold" title="Close">✕</button></div></div>
     ${wpop}<div class="sets">${sets}</div>${extraLine}${foot}</div>`;
 }
-function springsHtml(on, attrs, ro) {
+function springsHtml(on, attrs, ro, kg) {
   return `<span class="springs ${ro ? 'ro' : ''}"><span class="lbl">springs</span>${[1, 2, 3, 4].map(n =>
-    `<button class="spring ${on.includes(n) ? 'on' : ''}" ${ro ? 'tabindex="-1"' : `${attrs} data-n="${n}"`}>${n}</button>`).join('')}</span>`;
+    `<button class="spring ${n === 1 || n === 4 ? 'c-b' : 'c-y'} ${on.includes(n) ? 'on' : ''}" ${ro ? 'tabindex="-1"' : `${attrs} data-n="${n}"`}>${n}</button>`).join('')}${kg ? `<span class="sprkg">= ${fmtNum(kg)} kg</span>` : ''}</span>`;
 }
 function setCard(s, e, i, st, k, lt) {
   const n = entryRequired(e).length;
@@ -646,7 +646,14 @@ function finishWorkout() {
     ${prevS ? `<div class="muted prev">last ${esc(prevS.groupName)} (${shortDate(prevS.date)}): ${sessionReps(prevS)}</div>` : ''}</div>`;
   modal(`<h2>Well done</h2><p>${esc(s.groupName)} saved: ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}.</p>${totalBox}
     ${sh ? `<h3 style="margin:14px 0 4px">Suggestions</h3><p class="muted" style="margin:0">Nothing changes unless you click.</p>${sh}` : ''}
+    <div class="snote"><label for="sessNote">Note for this session <span class="muted">(optional, e.g. slept badly, back stiff)</span></label>
+      <textarea id="sessNote" rows="2" placeholder="Leave blank if nothing to add"></textarea></div>
     <div class="actions"><button class="btn primary" data-act="closeModal">Done</button></div>`);
+  const ta = $('#sessNote');
+  if (ta) ta.addEventListener('input', () => {
+    s.note = ta.value.trim() || undefined; s.updated = nowISO();
+    clearTimeout(ta._t); ta._t = setTimeout(save, 400);
+  });
 }
 
 /* ================= Fold headings (v2.1) ================= */
@@ -671,9 +678,29 @@ function entryReps(e, ex) {
   }
   return { n, L, R };
 }
+/* Pilates springs in kg (measured at full stretch). Springs 1 and 4 are blue, 2 and 3 yellow.
+   The table lives in the change log (which syncs); the newest entry wins, so re-measuring recalculates history. */
+const SPR_TYPES = [['legs', 'Legs'], ['arms', 'Arms'], ['split', 'Leg split']];
+const SPR_DEFAULT = { date: '2026-12-08', legs: [10, 14], arms: [8, 10], split: [6, 8] };   // [blue, yellow] kg
+function springTable() {
+  let best = null;
+  for (const c of db.changes) if (c.what === 'spring measurements' && c.table && (!best || (c.at || c.date) > (best.at || best.date))) best = c;
+  return best ? best.table : SPR_DEFAULT;
+}
+function springKg(springs, type) {
+  const t = springTable()[type];
+  if (!t || !springs || !springs.length) return null;
+  return springs.reduce((n, k) => n + (k === 1 || k === 4 ? t[0] : t[1]), 0);
+}
+function guessSprType(ex) {
+  if (ex.measure !== 'springs' || ex.springType) return;
+  const n = ex.name.toLowerCase();
+  ex.springType = /split/.test(n) ? 'split' : /heel|toe|calf|leg/.test(n) ? 'legs' : /arm/.test(n) ? 'arms' : undefined;
+  if (!ex.springType) delete ex.springType;
+}
 function entryWork(e, ex) {
   const r = entryReps(e, ex);
-  const k = e.measure === 'kg' && e.weight ? e.weight : 1;
+  const k = e.measure === 'kg' && e.weight ? e.weight : e.measure === 'springs' ? springKg(e.springs, ex && ex.springType) || 1 : 1;
   return { work: r.n * k, L: r.L * k, R: r.R * k, reps: r.n };
 }
 function seriesFor(exId) {
@@ -694,16 +721,17 @@ function verdict(ser, maintain, planWork) {
   const hard = ser.filter(p => !p.easy); // easy days never count against you
   const a = hard.filter(p => p.t > now - 28 * DAY), b = hard.filter(p => p.t <= now - 28 * DAY && p.t > now - 56 * DAY);
   if (!ser.length) return { k: 'none', txt: 'no data yet' };
-  if (!a.length) return { k: 'none', txt: 'not done lately' };
-  if (!b.length) return hard.some(p => p.t <= now - 56 * DAY) ? { k: 'new', txt: 'back again' } : { k: 'new', txt: 'new' };
+  const n = { nA: a.length, nB: b.length };
+  if (!a.length) return Object.assign({ k: 'none', txt: 'not done lately' }, n);
+  if (!b.length) return Object.assign(hard.some(p => p.t <= now - 56 * DAY) ? { k: 'new', txt: 'back again' } : { k: 'new', txt: 'new' }, n);
   const avg = l => { const v = l.map(p => p.work).sort((x, y) => x - y), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; }; // middle value, so one bad day does not swing it
   const ch = (avg(a) - avg(b)) / avg(b);
   // Core-Abs: holding = not more than 5% below last month, or still at today's targets
-  if (maintain) return ch >= -0.05 || (planWork && avg(a) >= planWork * 0.97) ? { k: 'hold', txt: '✓ holding', ch } : { k: 'down', txt: '↘ slipping', ch };
-  if (ch > 0.05) return { k: 'up', txt: '↗ up', ch };
-  if (ch < -0.15) return { k: 'down', txt: '↘ down', ch };
-  if (ch < -0.05) return { k: 'down', txt: '↘ down a little', ch };
-  return { k: 'steady', txt: '→ steady', ch };
+  if (maintain) return Object.assign(ch >= -0.05 || (planWork && avg(a) >= planWork * 0.97) ? { k: 'hold', txt: '✓ holding', ch } : { k: 'down', txt: '↘ slipping', ch }, n);
+  if (ch > 0.05) return Object.assign({ k: 'up', txt: '↗ up', ch }, n);
+  if (ch < -0.15) return Object.assign({ k: 'down', txt: '↘ down', ch }, n);
+  if (ch < -0.05) return Object.assign({ k: 'down', txt: '↘ down a little', ch }, n);
+  return Object.assign({ k: 'steady', txt: '→ steady', ch }, n);
 }
 function progressList() {
   const seen = new Set(), sections = [];
@@ -865,7 +893,7 @@ function renderProgress() {
   const sec = sections.find(x => x.items.some(i => i.ex.id === ex.id));
   const inBetween = !!(sec && sec.g.between), selIt = sec && sec.items.find(i => i.ex.id === ex.id).it;
   const ser = seriesFor(ex.id), vd = verdict(ser, inBetween, planWork(ex, selIt));
-  const unit = ex.measure === 'kg' ? 'reps x kg' : ex.measure === 'springs' ? 'reps, with spring changes marked' : 'reps';
+  const unit = ex.measure === 'kg' ? 'reps x kg' : ex.measure === 'springs' ? (ex.springType ? 'reps x spring kg (pull at full stretch), with spring changes marked' : 'reps, with spring changes marked') : 'reps';
   const gids = [...new Set(ser.map(p => p.groupId))];
   const legend = gids.map(gid => { const g = groupById(gid) || { color: '#888', name: gid }; return `<span><i class="lg-dot" style="background:${g.color}"></i>${esc(g.name)} day</span><span><i class="lg-line" style="background:${g.color}"></i>trend</span>`; }).join('')
     + `<span><i class="lg-dot hollow"></i>easy day</span><span><i class="lg-mk"></i>weight / spring change</span>`;
@@ -892,7 +920,7 @@ function renderHistory() {
   const gs = groupsSorted();
   const filt = `<div class="filters"><button class="fpill ${ui.hFilter === 'all' ? 'on' : ''}" data-act="hFilter" data-g="all">All</button>${gs.map(g =>
     `<button class="fpill ${ui.hFilter === g.id ? 'on' : ''}" style="--c:${g.color}" data-act="hFilter" data-g="${g.id}">${esc(g.short || g.name)}</button>`).join('')}
-    <span class="spacer"></span><button class="btn small" data-act="exportXlsx">Export to Excel</button></div>`;
+    <span class="spacer"></span><button class="btn small" data-act="healthExport" title="A summary file for your Claude health project">Health export</button><button class="btn small" data-act="exportXlsx">Export to Excel</button></div>`;
   const ss = liveSessions().filter(s => ui.hFilter === 'all' || s.groupId === ui.hFilter).sort(sessionSort).reverse();
   let lastM = '', rows = '', mi = -1;
   const perMonth = {};
@@ -931,7 +959,7 @@ function renderHistoryDetail() {
       if (e.sides === 'lr' && x.r != null) return `<span class="vchip"><small>L</small><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> <small>R</small><span class="${valClass(x.r, x.t, s.easy)}">${fmtNum(x.r)}</span> ${lab}</span>`;
       return `<span class="vchip"><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> ${lab}</span>`;
     }).join('');
-    const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true) : `<span class="muted">${esc(loadText(e))}</span>`;
+    const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType)) : `<span class="muted">${esc(loadText(e))}</span>`;
     const eff = e.effort ? `<span class="tag">${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1]}</span>` : '';
     return `<div class="entry"><div class="row"><b>${esc(e.name)}</b>${eff}<span class="spacer"></span>${load}</div>
       <div class="chips">${chips}</div>${e.note ? (s.imported ? `<div class="xlnote">Excel note: ${esc(e.note)}</div>` : `<div class="unote">✎ ${esc(e.note)}</div>`) : ''}</div>`;
@@ -940,6 +968,7 @@ function renderHistoryDetail() {
     <div class="row" style="margin-top:14px"><div><h1 style="color:${g ? g.color : 'inherit'}">${esc(s.groupName)}</h1>
     <div class="sub">${fmtDate(s.date, true)} · ${esc(s.variationName)}${s.readiness ? ` · ready ${s.readiness}/5` : ''} · ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}${s.easy ? '<span class="tag easy">Easy day</span>' : ''}${s.imported ? '<span class="tag xl">from Excel</span>' : ''}</div></div>
     <span class="spacer"></span><button class="btn" data-act="hEdit" data-id="${s.id}">Edit</button><button class="btn danger" data-act="hDelete" data-id="${s.id}">Delete</button></div>
+    ${s.note ? `<div class="card snote-show">✎ <b>Session note:</b> ${esc(s.note)}</div>` : ''}
     <div class="card">${ents}</div></div>`;
 }
 
@@ -976,10 +1005,13 @@ function editPanel(g, v) {
   if (!it) return `<div class="card muted">Click an exercise to edit it. Drag the ⋮⋮ handle to change the order.</div>`;
   const ex = exById(it.exId);
   const d = ui.exDraft && ui.exDraft.exId === it.exId ? ui.exDraft : (ui.exDraft = Object.assign(clone(it), {
-    name: ex.name, hint: ex.hint || '', measure: ex.measure, sides: ex.sides, perSide: !!ex.perSide, springs: it.springs || [] }));
+    name: ex.name, hint: ex.hint || '', measure: ex.measure, sides: ex.sides, perSide: !!ex.perSide, springs: it.springs || [], springType: ex.springType || null }));
   const shared = db.groups.flatMap(gg => gg.variations.filter(vv => vv !== v && vv.items.some(x => x.exId === ex.id)).map(vv => `${gg.short || gg.name} (${vv.name})`));
   const load = d.measure === 'kg' ? `<div class="field"><label>Weight (kg)</label><input type="number" step="0.5" min="0" data-d="weight" value="${d.weight ?? ''}"></div>`
-    : d.measure === 'springs' ? `<div class="field"><label>Springs</label>${springsHtml(d.springs, 'data-act="dSpring"')}</div>` : '';
+    : d.measure === 'springs' ? `<div class="field"><label>Springs</label>${springsHtml(d.springs, 'data-act="dSpring"', false, springKg(d.springs, d.springType))}</div>
+      <div class="field"><label>Spring type (how heavy each spring is, from Settings › Pilates springs)</label><div class="seg">${SPR_TYPES.map(([k, l]) =>
+        `<button class="${d.springType === k ? 'on' : ''}" data-act="dSprType" data-k="${k}">${l}</button>`).join('')}</div>
+        ${d.springType ? '' : '<div class="muted" style="font-size:13px;margin-top:4px;color:var(--amber)">Choose one so the app can work out the kg.</div>'}</div>` : '';
   return `<div class="card">
     <div class="field"><label>Name</label><input type="text" data-d="name" value="${esc(d.name)}"></div>
     <div class="field"><label>Hint under the name</label><input type="text" data-d="hint" value="${esc(d.hint)}" placeholder="e.g. slow descent"></div>
@@ -1008,7 +1040,9 @@ function saveDraft(g, v) {
   const d = ui.exDraft; const it = v.items.find(x => x.exId === d.exId); const ex = exById(d.exId);
   const tg = d.targets.map(Number).filter(n => n > 0);
   if (!tg.length) { toast('Add at least one set with a target'); return; }
+  if (d.measure === 'springs' && !d.springType) { toast('Choose the spring type: Legs, Arms or Leg split'); return; }
   const base = { groupId: g.id, variationId: v.id, exId: ex.id, name: d.name };
+  if (d.measure === 'springs' && d.springType !== ex.springType) logChange(Object.assign({ what: 'spring type', from: ex.springType || '', to: d.springType }, base));
   if (JSON.stringify(tg) !== JSON.stringify(it.targets)) logChange(Object.assign({ what: 'targets', from: it.targets.join('-'), to: tg.join('-') }, base));
   const w = d.weight === '' || d.weight == null ? null : Number(d.weight);
   if (d.measure === 'kg' && w !== it.weight) logChange(Object.assign({ what: 'weight', from: fmtNum(it.weight), to: fmtNum(w) }, base));
@@ -1017,18 +1051,28 @@ function saveDraft(g, v) {
   if (d.name.trim() && d.name.trim() !== ex.name) logChange(Object.assign({ what: 'name', from: ex.name, to: d.name.trim() }, base));
   Object.assign(it, { targets: tg, weight: d.measure === 'kg' ? w : null, springs: d.measure === 'springs' ? sp : null, bonus: !!d.bonus, optional: !!d.optional });
   Object.assign(ex, { name: d.name.trim() || ex.name, hint: d.hint.trim(), measure: d.measure, sides: d.sides, perSide: d.sides === 'one' && !!d.perSide, updated: nowISO() });
+  if (d.measure === 'springs') ex.springType = d.springType; else delete ex.springType;
   g.updated = nowISO(); v.updated = nowISO();
   ui.exDraft = null;
   save(); render(); toast('Saved');
 }
 
 /* ================= Settings ================= */
+function sprCard() {
+  const t = springTable();
+  const cell = (k, i) => `<td><input type="number" step="0.5" min="0" id="spr-${k}-${i ? 'y' : 'b'}" value="${t[k][i]}" class="sprin"><span class="muted"> kg</span></td>`;
+  return `<div class="card set-sec"><h3>Pilates springs</h3>
+    <p class="muted" style="margin-top:0">Pull of each spring, measured with a scale at full stretch. Springs 1 and 4 are blue, 2 and 3 are yellow. Each spring exercise has a type (Exercises page).</p>
+    <table class="sprtab"><tr><th></th><th class="cb">Blue</th><th class="cy">Yellow</th></tr>
+    ${SPR_TYPES.map(([k, l]) => `<tr><td>${l}</td>${cell(k, 0)}${cell(k, 1)}</tr>`).join('')}</table>
+    <div class="row" style="margin-top:10px"><span class="muted">Measured ${fmtDate(t.date, true)}</span><button class="btn small" data-act="sprSave">Save new measurements</button></div></div>`;
+}
 function renderSettings() {
   const t = db.settings.theme;
   const lb = db.settings.lastBackup;
   const ch = db.changes.slice().reverse().slice(0, 60).map(c => {
     const g = groupById(c.groupId);
-    return `<div><span class="muted">${fmtDate(c.date)}</span> · <b>${esc(c.name || (exById(c.exId) || {}).name || '')}</b> <span class="faint">(${esc(g ? g.short || g.name : '')})</span>: ${esc(c.what)} ${esc(c.from || '–')} → ${esc(c.to || '–')}</div>`;
+    return `<div><span class="muted">${fmtDate(c.date)}</span> · <b>${esc(c.name || (exById(c.exId) || {}).name || '')}</b> <span class="faint">(${esc(g ? g.short || g.name : '')})</span>: ${esc(c.what)} ${esc(c.from || '–')} → ${esc(c.to || '–')}${c.reason ? ` <span class="muted">· why: ${esc(c.reason)}</span>` : ''}</div>`;
   }).join('');
   return `<div class="page"><h1>Settings</h1><p class="sub">&nbsp;</p>
     <div class="card set-sec"><h3>Appearance</h3><div class="seg">${[['dark', 'Dark'], ['light', 'Light'], ['match', 'Match computer']].map(([k, l]) =>
@@ -1036,6 +1080,7 @@ function renderSettings() {
     <div class="card set-sec"><h3>Timer sound</h3><div class="row"><span class="muted">Soft beep · volume</span>
       <input type="range" min="0" max="1" step="0.05" value="${db.settings.volume ?? 0.6}" id="vol" style="width:200px">
       <button class="btn small" data-act="testBeep">Test</button></div></div>
+    ${sprCard()}
     <div class="card set-sec"><h3>Backup to OneDrive</h3>
       <p class="muted" style="margin-top:0">Your data lives on this computer. A backup is one file you keep in OneDrive. Restoring merges: it adds and updates, it never deletes.</p>
       <div class="row"><button class="btn primary" data-act="backup">Back up now</button><button class="btn" data-act="restore">Restore or load a data file</button>
@@ -1091,6 +1136,7 @@ function mergeIn(data) {
   for (const c of data.changes || []) if (!have.has(c.id)) db.changes.push(c);
   if (!db.current && data.current) db.current = data.current;
   for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
+  db.exercises.forEach(guessSprType);
   return n;
 }
 function readFileText(f) {
@@ -1255,6 +1301,7 @@ async function syncNow(manual, hidden) {
       else if (JSON.stringify(list[i]) !== JSON.stringify(x.rec)) list[i] = x.rec;
       H[k] = { f: fp(JSON.stringify(x.rec)), u: x.rec.updated };
       if (x.kind === 'exercise' && x.rec.perSide === undefined) x.rec.perSide = x.rec.sides !== 'lr' && /per side/i.test(x.rec.hint || '');
+      if (x.kind === 'exercise') guessSprType(x.rec);
       changed++;
     }
     cfg.cursor = Number(res.cursor) || cfg.cursor; cfg.last = Date.now();
@@ -1385,6 +1432,269 @@ setInterval(() => {
   else updateSyncUi();
 }, 30000);
 
+/* ================= Health summary export (version 4.1) ================= */
+/* One Markdown file for John's Claude health project: the app does the sums at the top, the full log follows. */
+function sprText(e) { const kg = springKg(e.springs, (exById(e.exId) || {}).springType); return `springs ${(e.springs || []).join(' ')}${kg ? ` (${fmtNum(kg)} kg)` : ''}`; }
+function healthMarkdown() {
+  const all = liveSessions().sort(sessionSort);
+  if (!all.length) return null;
+  const today = isoDate(), now = parseISO(today).getTime();
+  const L = [];
+  const md = s => String(s ?? '').replace(/\|/g, '/').replace(/\s*\n\s*/g, ' / ');
+  const fmtD = d => fmtDate(d, true);
+  const monthKey = d => d.slice(0, 7);
+  const monthName = k => `${MON[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}`;
+  const gs = groupsSorted();
+  const pct = (a, b) => b ? `${a >= b ? '+' : ''}${Math.round((a - b) / b * 100)}%` : 'n/a';
+  const med = v => { if (!v.length) return 0; v = v.slice().sort((x, y) => x - y); const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+  const round = n => Math.round(n * 10) / 10;
+
+  L.push('# Fitness Tracker: health summary', '');
+  const appS = all.filter(s => !s.imported), impS = all.filter(s => s.imported);
+  L.push(`Exported ${fmtD(today)} from the Fitness Tracker app. Covers ${fmtD(all[0].date)} to ${fmtD(all[all.length - 1].date)}: ${all.length} sessions.`, '');
+  L.push(`- **Recorded in the app:** ${appS.length} session${appS.length === 1 ? '' : 's'}${appS.length ? ` (${fmtD(appS[0].date)} to ${fmtD(appS[appS.length - 1].date)})` : ''}. These are reliable and are the only ones used in the headline, the pain and skip counts and the month-by-month pain and skip columns.`);
+  if (impS.length) L.push(`- **Imported from John's old Excel log:** ${impS.length} sessions (${fmtD(impS[0].date)} to ${fmtD(impS[impS.length - 1].date)}). That log was filled in inconsistently: notes were often copied forward from one session to the next, and dropped exercises (for example Pull Ups) stayed listed as skipped. They are kept for long-term trends in the per-exercise table and listed at the end under "Imported history".`);
+  L.push('');
+
+  L.push('## How to read this', '');
+  L.push('- **Goal:** putting on weight and muscle, so more total work over time is the aim. Please also look for injury, pain or overuse patterns.');
+  L.push(`- **Groups:** ${gs.map(g => `${g.name}${g.between ? ' (core work done between the other days; aim is to maintain, not increase)' : ''}`).join('; ')}. Each group has its own exercise list.`);
+  const st = springTable();
+  L.push(`- **Units:** kg = dumbbell or kettlebell weight. Springs = which of the four AeroPilates springs were on (1 and 4 blue, 2 and 3 yellow). Spring kg = the pull of those springs measured with a scale at full stretch on ${fmtD(st.date)} (blue/yellow: ${SPR_TYPES.map(([k, l]) => `${l} ${st[k][0]}/${st[k][1]} kg`).join(', ')}). It is an index for comparing sessions, not true lifted weight. Body weight exercises have no load.`);
+  L.push('- **Reps:** arm exercises are recorded per arm as L and R. Exercises marked "per side" record one number that was done on EACH side. All totals below count both sides.');
+  L.push('- **Total work** = reps × kg for weighted exercises, reps × spring kg for Pilates spring exercises, and reps only for body weight exercises.');
+  L.push('- **Set results:** "15/15" = done 15, target 15. P = stopped because of pain, S = skipped, with the reason given. "extra" = a set added on the day beyond the plan; "bonus" = an optional extra set.');
+  L.push('- **Easy day** = a lighter day chosen at the start; shortfalls are not misses. **Readiness** = how ready John felt, 1 (flat) to 5 (great).');
+  L.push('- **Source:** every session in the logs is marked "app" or "from Excel".');
+  L.push('- **Companion files:** fitness-health-sets-DATE.csv (one row per set, per side for L and R) and fitness-health-sessions-DATE.csv (one row per session) hold the same data for calculations, linked by session_id. Empty columns are things the app does not record yet.');
+  L.push('- **How sets are done:** one weight per exercise for the whole session. Sets are taken to or close to failure, so later sets having fewer reps than the first is expected and is not a decline. Effort per set (reps in reserve) is not recorded; treat it as about 0 to 1. A heavier weight with fewer reps can look like less total work at first.');
+  L.push('- **Pain recording:** low-level pain is normal for John during most exercises and is not logged, on purpose, to keep workouts quick. Only pain that gets worse or stops a set is recorded (set status pain, with where and what in the note). So the pain_ and dizzy columns in the sessions CSV are left empty, and a session with no pain marks means nothing out of the ordinary, not zero pain.');
+  L.push('');
+
+  // ---- headline: last 4 weeks vs the 4 before
+  const inWin = (s, a, b) => { const t = parseISO(s.date).getTime(); return t > now - a * DAY && t <= now - b * DAY; };
+  const A = appS.filter(s => inWin(s, 28, -1)), B = appS.filter(s => inWin(s, 56, 28));
+  const reps = ss => ss.reduce((n, s) => n + sessionReps(s), 0);
+  const work = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + (e.replaced ? 0 : entryWork(e, exById(e.exId)).work), 0), 0);
+  const painSets = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + e.sets.filter(x => x.st === 'pain').length, 0), 0);
+  const skipSets = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + e.sets.filter(x => x.st === 'skip').length, 0), 0);
+  L.push('## Headline: last 4 weeks compared with the 4 weeks before (app sessions only)', '');
+  if (!B.length) L.push(`Not enough app data for a fair comparison yet: the app has ${A.length} session${A.length === 1 ? '' : 's'} in the last 4 weeks and none in the 4 weeks before. The comparison fills in as more sessions are recorded.`, '');
+  L.push('| | Last 4 weeks | 4 weeks before | Change |', '|---|---|---|---|');
+  L.push(`| Sessions | ${A.length} | ${B.length} | ${pct(A.length, B.length)} |`);
+  for (const g of gs) { const a = A.filter(s => s.groupId === g.id).length, b = B.filter(s => s.groupId === g.id).length; L.push(`| ${md(g.name)} sessions | ${a} | ${b} | ${pct(a, b)} |`); }
+  const grow = ss => ss.filter(s => { const g = groupById(s.groupId); return !(g && g.between); }), hold = ss => ss.filter(s => { const g = groupById(s.groupId); return g && g.between; });
+  const gN = 'Growth', hN = gs.filter(g => g.between).map(g => g.short || g.name).join(' + ');
+  L.push(`| **${md(gN)} (aim: grow)** total reps | ${reps(grow(A))} | ${reps(grow(B))} | ${pct(reps(grow(A)), reps(grow(B)))} |`);
+  L.push(`| **${md(gN)} (aim: grow)** total work (reps × kg, weights and springs) | ${Math.round(work(grow(A)))} | ${Math.round(work(grow(B)))} | ${pct(work(grow(A)), work(grow(B)))} |`);
+  if (hN) {
+    L.push(`| **${md(hN)} (aim: hold steady)** total reps | ${reps(hold(A))} | ${reps(hold(B))} | ${pct(reps(hold(A)), reps(hold(B)))} |`);
+    L.push(`| **${md(hN)} (aim: hold steady)** total work | ${Math.round(work(hold(A)))} | ${Math.round(work(hold(B)))} | ${pct(work(hold(A)), work(hold(B)))} |`);
+  }
+  L.push(`| Easy days | ${A.filter(s => s.easy).length} | ${B.filter(s => s.easy).length} | |`);
+  const rd = ss => { const v = ss.filter(s => s.readiness).map(s => s.readiness); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length) : '–'; };
+  L.push(`| Average readiness (1 to 5) | ${rd(A)} | ${rd(B)} | |`);
+  L.push(`| Sets stopped for pain | ${painSets(A)} | ${painSets(B)} | |`);
+  L.push(`| Sets skipped | ${skipSets(A)} | ${skipSets(B)} | |`, '');
+  L.push(`"Growth" = ${md(gs.filter(g => !g.between).map(g => g.name).join(' and '))} together. Core work and the growth work are kept apart on purpose: the core group only needs to hold steady, so its numbers are not added into the growth totals.`, '');
+
+  // ---- per exercise progression
+  const { sections, rest } = progressList();
+  L.push('## Are you doing more? Each exercise', '');
+  L.push('Verdict = middle (median) total work per session in the last 4 weeks against the 4 weeks before, Easy days left out. "Up" is more than +5%, "down a little" -5 to -15%, "down" below -15%. Core work only needs to hold. "n = 3 vs 2" = how many sessions (Easy days left out) each side of the comparison is based on; with n of 1 or 2, treat the verdict as a hint, not a trend.', '');
+  const months = [...new Set(all.map(s => monthKey(s.date)))];
+  const recentMonths = months.slice(-6);
+  L.push(`| Exercise | Group | First record | Latest | Load then → now | Median work per session by month (${recentMonths.map(monthName).join(', ')}) | Verdict |`);
+  L.push('|---|---|---|---|---|---|---|');
+  const rowFor = (ex, g, it) => {
+    const ser = seriesFor(ex.id);
+    if (!ser.length) return;
+    const f = ser[0], l = ser[ser.length - 1];
+    const load = e => e.measure === 'kg' ? (e.weight != null ? fmtNum(e.weight) + ' kg' : '?') : e.measure === 'springs' ? sprText(e) : 'body weight';
+    const sets = p => p.e.sets.filter(x => x.st === 'done').map(x => setText(x, p.e.sides)).join(' / ');
+    const byM = recentMonths.map(k => { const v = ser.filter(p => monthKey(p.date) === k && !p.easy).map(p => p.work); return v.length ? fmtNum(round(med(v))) : '–'; }).join(', ');
+    const planWork = it && g && g.between ? it.targets.reduce((a, b) => a + b, 0) * (ex.sides === 'lr' || exPerSide(ex) ? 2 : 1) * (ex.measure === 'kg' && it.weight ? it.weight : 1) : 0;
+    const v = verdict(ser, g && g.between, planWork);
+    L.push(`| ${md(ex.name)}${ex.status !== 'active' ? ` (${ex.status === 'retired' ? 'retired' : 'on hold'})` : ''} | ${md(g ? g.name : 'other')} | ${shortDate(f.date)} ${f.date.slice(0, 4)}: ${md(sets(f))} | ${shortDate(l.date)}: ${md(sets(l))} | ${md(load(f.e))} → ${md(load(l.e))} | ${byM} | ${md(v.txt.replace(/[↗↘→✓]\s?/g, ''))}${v.ch != null ? ` (${pct(1 + v.ch, 1)})` : ''}${v.nA != null ? `, n = ${v.nA} vs ${v.nB}` : ''} |`);
+  };
+  for (const sec of sections) for (const { ex, it } of sec.items) rowFor(ex, sec.g, it);
+  for (const ex of rest) rowFor(ex, null, null);
+  L.push('');
+
+  // ---- changes
+  const ch = [];
+  for (const ex of db.exercises) for (const m of markersFor(seriesFor(ex.id), ex.id)) ch.push({ date: m.date, txt: `${ex.name}: ${m.txt}` });
+  for (const c of db.changes) if (c.what === 'status' || c.what === 'added') ch.push({ date: c.date, txt: `${c.name || (exById(c.exId) || {}).name || 'Exercise'}: ${c.what === 'added' ? 'added to ' + c.to : c.from + ' → ' + c.to}${c.reason ? ' (why: ' + c.reason + ')' : ''}` });
+  ch.sort((a, b) => a.date < b.date ? -1 : 1);
+  if (ch.length) {
+    L.push('## Changes to weights, springs, targets and exercises', '');
+    for (const c of ch) L.push(`- ${fmtD(c.date)}: ${md(c.txt)}`);
+    L.push('');
+  }
+
+  // ---- pain, skips, stops
+  L.push('## Pain, skips and stops (app sessions, oldest first)', '');
+  L.push('| Date | Group | Exercise | What happened | Reason | Note |', '|---|---|---|---|---|---|');
+  let nIss = 0;
+  const PAINRX = /pain|sore|hurt|back|shoulder|knee|elbow|wrist|neck|hip|injur|strain|twinge|ache|dizz|stiff/i;
+  for (const s of appS) {
+    if (s.note && PAINRX.test(s.note)) { nIss++; L.push(`| ${fmtD(s.date)} | ${md(s.groupName)} | (whole session) | Session note | | ${md(s.note)} |`); }
+    for (const e of s.entries) {
+    const what = [];
+    e.sets.forEach((x, k) => { if (x.st === 'pain' || x.st === 'skip') what.push(`${x.st === 'pain' ? 'Pain' : 'Skipped'} set ${k + 1}`); });
+    if (e.notToday) what.push('Not done today (optional exercise)');
+    if (e.replaced) what.push('Did Pilates instead');
+    const why = [...new Set(e.sets.map(x => x.why).filter(Boolean))].map(w => (REASONS.find(r => r[0] === w) || [0, w])[1]).join(', ');
+    const painNote = e.note && PAINRX.test(e.note);
+    if (!what.length && !painNote) continue;
+    nIss++;
+    L.push(`| ${fmtD(s.date)} | ${md(s.groupName)} | ${md(e.name)} | ${md(what.join('; ') || 'Completed, note only')} | ${md(why)} | ${md(e.note || '')} |`);
+  } }
+  if (!nIss) L.push('| | | | none recorded in the app yet | | |');
+  L.push('', 'Notes on completed exercises are listed here when they mention pain or a body part; every note is also in the full log. Pain and skips from the Excel period are not counted here; they can be read in "Imported history".');
+  const onHold = [];
+  for (const g of gs) for (const v of g.variations) for (const it of v.items) if (it.hold) { const ex = exById(it.exId); if (ex && ex.status !== 'retired') onHold.push(`${ex.name} (${g.name})`); }
+  const retired = db.exercises.filter(e => e.status === 'retired').map(e => e.name);
+  L.push('');
+  if (onHold.length) L.push(`**On hold now:** ${md([...new Set(onHold)].join(', '))}.`, '');
+  if (retired.length) L.push(`**Retired (stopped for good):** ${md(retired.join(', '))}.`, '');
+
+  // ---- monthly overview
+  // ---- week by week (last 12 weeks, Monday to Sunday)
+  const wkStart = d => { const t = parseISO(d); t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return t; };
+  const thisMon = wkStart(isoDate());
+  L.push('## Week by week (last 12 weeks, Monday to Sunday, newest first)', '');
+  L.push('Pain and skipped sets count app sessions only ("–" = all sessions that week came from Excel).', '');
+  L.push(`| Week starting | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | ${md(gN)} reps | ${md(gN)} work | ${hN ? md(hN) + ' reps | ' : ''}Easy days | Pain sets | Skipped sets |`);
+  L.push('|' + '---|'.repeat(gs.length + 8 + (hN ? 1 : 0)));
+  for (let w = 0; w < 12; w++) {
+    const st0 = new Date(thisMon); st0.setDate(st0.getDate() - 7 * w);
+    const en0 = new Date(st0); en0.setDate(en0.getDate() + 7);
+    const ss = all.filter(s => { const t = parseISO(s.date); return t >= st0 && t < en0; });
+    const ap = ss.filter(s => !s.imported), nImp = ss.length - ap.length;
+    const src = !ss.length ? '–' : !nImp ? 'app' : !ap.length ? 'Excel' : `${ap.length} app, ${nImp} Excel`;
+    const lbl = `${st0.getDate()} ${MON[st0.getMonth()]} ${st0.getFullYear()}`;
+    L.push(`| ${lbl}${w === 0 ? ' (this week, so far)' : ''} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${reps(grow(ss))} | ${Math.round(work(grow(ss)))} | ${hN ? reps(hold(ss)) + ' | ' : ''}${ss.filter(s => s.easy).length} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} |`);
+  }
+  L.push('');
+
+  L.push('## Month by month', '');
+  L.push('Pain and skipped sets count app sessions only ("–" = all sessions that month came from Excel).', '');
+  L.push(`| Month | Source | Sessions | ${gs.map(g => md(g.short || g.name)).join(' | ')} | Easy days | Avg readiness | Total reps | Pain sets | Skipped sets | Longest gap (days) |`);
+  L.push('|' + '---|'.repeat(gs.length + 9));
+  for (const k of months) {
+    const ss = all.filter(s => monthKey(s.date) === k);
+    let gap = 0; const ds = [...new Set(ss.map(s => s.date))];
+    for (let i = 1; i < ds.length; i++) gap = Math.max(gap, daysBetween(ds[i - 1], ds[i]));
+    const ap = ss.filter(s => !s.imported), nImp = ss.length - ap.length;
+    const src = !nImp ? 'app' : !ap.length ? 'Excel' : `${ap.length} app, ${nImp} Excel`;
+    L.push(`| ${monthName(k)} | ${src} | ${ss.length} | ${gs.map(g => ss.filter(s => s.groupId === g.id).length).join(' | ')} | ${ss.filter(s => s.easy).length} | ${rd(ss)} | ${reps(ss)} | ${ap.length ? painSets(ap) : '–'} | ${ap.length ? skipSets(ap) : '–'} | ${gap || '–'} |`);
+  }
+  L.push('');
+
+  // ---- full log
+  const logSession = s => {
+    const c = sessionCounts(s);
+    L.push(`### ${fmtD(s.date)} · ${md(s.groupName)}${s.imported ? '' : ` (${md(s.variationName)})`} · ${s.imported ? 'from Excel' : 'app'}${s.readiness ? ` · readiness ${s.readiness}/5` : ''}${s.easy ? ' · Easy day' : ''} · ${c.done} of ${c.total} done · ${sessionReps(s)} reps`);
+    if (s.note) L.push(`- **Session note:** ${md(s.note)}`);
+    for (const e of s.entries) {
+      const ex = exById(e.exId);
+      if (e.hold) continue;
+      const ld = e.measure === 'springs' ? sprText(e) : loadText(e);
+      let body;
+      if (e.replaced) body = 'did Pilates instead';
+      else if (e.notToday) body = 'not today';
+      else if (!e.sets.some(x => x.st)) body = 'not done';
+      else body = e.sets.filter(x => x.st || !x.b).map(x => {
+        if (x.st === 'pain' || x.st === 'skip') { const w = (REASONS.find(r => r[0] === x.why) || [0, ''])[1]; return `${x.st === 'pain' ? 'P' : 'S'}${w ? ' (' + w.toLowerCase() + ')' : ''}`; }
+        if (x.v == null) return '–';
+        const val = e.sides === 'lr' && x.r != null && x.r !== x.v ? `L${fmtNum(x.v)} R${fmtNum(x.r)}` : fmtNum(x.v);
+        return val + (x.t != null && !x.b ? '/' + x.t : '') + (x.b ? ' bonus' : '') + (x.x ? ' extra' : '');
+      }).join(', ') + (e.sides !== 'lr' && exPerSide(ex) ? ' (each side)' : '');
+      const eff = e.effort ? ` · felt ${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1].toLowerCase()}` : '';
+      L.push(`- ${md(e.name)}${ld ? ', ' + md(ld) : ''}: ${md(body)}${eff}${e.note ? ` · ${s.imported ? 'Excel note' : 'note'}: ${md(e.note)}` : ''}`);
+    }
+    L.push('');
+  };
+  L.push('## Full log: app sessions (newest first)', '');
+  L.push('Each line: exercise, load, then sets as done/target. L and R per arm. "each side" = number done on each side.', '');
+  if (!appS.length) L.push('No sessions recorded in the app yet.', '');
+  appS.slice().reverse().forEach(logSession);
+  if (impS.length) {
+    L.push(`## Imported history (from Excel, ${fmtD(impS[0].date)} to ${fmtD(impS[impS.length - 1].date)}, newest first)`, '');
+    L.push('For reference only. Excel notes were often copied forward from earlier sessions, so a note may not describe the day it sits under. Skipped sets include exercises that had already been dropped.', '');
+    impS.slice().reverse().forEach(logSession);
+  }
+  return L.join('\n');
+}
+function csvText(rows) {
+  const q = v => { v = v == null ? '' : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  return rows.map(r => r.map(q).join(',')).join('\r\n') + '\r\n';
+}
+const hhmm = ms => { if (!ms) return ''; const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+function healthCsvSets() {
+  const head = ['date', 'session_id', 'source', 'group', 'exercise', 'set', 'side', 'load_kg', 'springs', 'resistance_profile', 'resistance_kg', 'reps_done', 'reps_target', 'rir', 'status', 'reason', 'note', 'set_type'];
+  const rows = [head];
+  for (const s of liveSessions().sort(sessionSort)) {
+    const src = s.imported ? 'excel' : 'app';
+    for (const e of s.entries) {
+      const ex = exById(e.exId);
+      const base = [s.date, s.id, src, s.groupName, e.name];
+      const load = e.measure === 'kg' ? (e.weight ?? '') : '', spr = e.measure === 'springs' ? (e.springs || []).join(' ') : '';
+      const sprType = e.measure === 'springs' && ex && ex.springType ? (SPR_TYPES.find(x => x[0] === ex.springType) || [0, ''])[1] : '';
+      const sprKg = e.measure === 'springs' ? springKg(e.springs, ex && ex.springType) ?? '' : '';
+      const whole = st => rows.push([...base, '', '', load, spr, sprType, sprKg, '', '', '', st, '', e.note || '', '']);
+      if (e.hold) { whole('on_hold'); continue; }
+      if (e.replaced) { whole('substituted'); continue; }
+      if (e.notToday) { whole('not_today'); continue; }
+      let n = 0, noteOnce = false;          // the exercise note goes on its first row only
+      e.sets.forEach(x => {
+        if (x.b && !x.st && x.v == null) return;            // empty bonus set: never a miss
+        n++;
+        const status = x.st === 'done' ? 'done' : x.st === 'pain' ? 'pain' : x.st === 'skip' ? 'skipped' : 'not_done';
+        const reason = x.why ? (REASONS.find(r => r[0] === x.why) || [0, x.why])[1].toLowerCase() : '';
+        const type = x.b ? 'bonus' : x.x ? 'extra' : 'normal';
+        const row = (side, v) => { rows.push([...base, n, side, load, spr, sprType, sprKg, status === 'done' ? v ?? '' : '', x.b ? '' : x.t ?? '', '', status, reason, noteOnce ? '' : e.note || '', type]); noteOnce = true; };
+        if (e.sides === 'lr' && (x.r != null || x.st !== 'done')) { row('L', x.v); row('R', x.r); }
+        else if (e.sides === 'lr') row('each arm', x.v);       // old Excel: one number = each arm
+        else if (exPerSide(ex)) row('each side', x.v);
+        else row('', x.v);
+      });
+    }
+  }
+  return csvText(rows);
+}
+function healthCsvSessions() {
+  const head = ['date', 'session_id', 'source', 'start_time', 'readiness', 'easy_day', 'pain_L_elbow', 'pain_R_elbow', 'pain_L_wrist', 'pain_R_wrist', 'pain_low_back', 'pain_neck', 'dizzy', 'session_note', 'group', 'variation', 'total_reps'];
+  const rows = [head];
+  for (const s of liveSessions().sort(sessionSort))
+    rows.push([s.date, s.id, s.imported ? 'excel' : 'app', s.imported ? '' : hhmm(s.startedAt), s.readiness ?? '', s.easy ? 'yes' : 'no', '', '', '', '', '', '', '', s.note || '', s.groupName, s.variationName, sessionReps(s)]);
+  return csvText(rows);
+}
+async function healthExport() {
+  const txt = healthMarkdown();
+  if (!txt) { toast('Nothing to export yet'); return; }
+  const d = isoDate();
+  const files = [
+    [`fitness-health-summary-${d}.md`, new Blob([txt], { type: 'text/markdown' })],
+    [`fitness-health-sets-${d}.csv`, new Blob([healthCsvSets()], { type: 'text/csv' })],
+    [`fitness-health-sessions-${d}.csv`, new Blob([healthCsvSessions()], { type: 'text/csv' })]];
+  if (window.showDirectoryPicker) {          // Edge and Chrome: choose the folder once, all three go in it
+    try {
+      const dir = await showDirectoryPicker({ id: 'health', mode: 'readwrite' });
+      for (const [name, blob] of files) { const h = await dir.getFileHandle(name, { create: true }); const w = await h.createWritable(); await w.write(blob); await w.close(); }
+      toast('Saved 3 files: the summary and two spreadsheets. Upload all three to your health project.'); return;
+    } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  for (const [name, blob] of files) {        // Brave and Safari: three downloads
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    await new Promise(r => setTimeout(r, 400));
+  }
+  toast('3 files downloaded: the summary and two spreadsheets. Upload all three to your health project.');
+}
+
 /* ================= Export to Excel (.xlsx, no outside libraries) ================= */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
@@ -1462,6 +1772,14 @@ function toast(msg, undo) {
 function ask(title, text, okLabel, fn, danger) {
   ui.askFn = fn;
   modal(`<h2>${esc(title)}</h2><p class="muted">${esc(text)}</p><div class="actions"><button class="btn" data-act="closeModal">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-act="askOk">${esc(okLabel)}</button></div>`);
+}
+/* like ask(), with an optional one-line reason that goes into the change log and the health export (4.1) */
+function reasonAsk(title, text, okLabel, fn) {
+  ui.askFn = () => fn(($('#reasonIn') || {}).value ? $('#reasonIn').value.trim() : '');
+  modal(`<h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>
+    <div class="field"><label for="reasonIn">Why? <span class="muted">(optional, one line, e.g. left elbow flaring)</span></label><input type="text" id="reasonIn" maxlength="160" placeholder="Leave blank to skip"></div>
+    <div class="actions"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="askOk">${esc(okLabel)}</button></div>`);
+  setTimeout(() => $('#reasonIn') && $('#reasonIn').focus(), 30);
 }
 function prompt2(title, label, value, fn) {
   ui.askFn = () => fn($('#p2').value.trim());
@@ -1623,11 +1941,25 @@ const A = {
   },
   cancelEdit() { const id = ui.editDraft.id; ui.editDraft = null; ui.hOpen = id; go('history'); },
   exportXlsx,
+  healthExport,
   // exercises
   exGroup(b) { ui.exGroup = b.dataset.g; ui.exVar = null; ui.exSel = null; ui.exDraft = null; render(); },
   exVar(b) { ui.exVar = b.dataset.v; ui.exSel = null; ui.exDraft = null; render(); },
   exSel(b, ev) { if (ev.target.closest('.grip')) return; ui.exSel = b.dataset.ex; ui.exDraft = null; render(); },
   dMeasure(b) { readDraftInputs(); ui.exDraft.measure = b.dataset.k; render(); },
+  dSprType(b) { readDraftInputs(); ui.exDraft.springType = b.dataset.k; render(); },
+  sprSave() {
+    const old = springTable(), t = { date: isoDate() };
+    for (const [k] of SPR_TYPES) {
+      const bl = Number($(`#spr-${k}-b`).value), ye = Number($(`#spr-${k}-y`).value);
+      if (!(bl > 0) || !(ye > 0)) { toast('Each box needs a number of kg'); return; }
+      t[k] = [bl, ye];
+    }
+    const txt = x => SPR_TYPES.map(([k, l]) => `${l} ${x[k][0]}/${x[k][1]}`).join(', ');
+    if (txt(old) === txt(t)) { toast('No change'); return; }
+    logChange({ what: 'spring measurements', name: 'Pilates springs (blue/yellow kg)', from: txt(old), to: txt(t), table: t });
+    save(); render(); toast('Saved. All spring sessions now use these numbers.');
+  },
   dSides(b) { readDraftInputs(); ui.exDraft.sides = b.dataset.k; render(); },
   dSpring(b) { readDraftInputs(); const d = ui.exDraft, n = Number(b.dataset.n); d.springs = d.springs.includes(n) ? d.springs.filter(x => x !== n) : [...d.springs, n].sort(); render(); },
   dAddSet() { readDraftInputs(); const t = ui.exDraft.targets; t.push(t.length ? t[t.length - 1] : 10); render(); },
@@ -1635,14 +1967,18 @@ const A = {
   dClose() { ui.exSel = null; ui.exDraft = null; render(); },
   dSave() { readDraftInputs(); const [g, v] = gv(); saveDraft(g, v); },
   dHold() {
-    const [g, v] = gv(); const it = v.items.find(x => x.exId === ui.exSel);
-    it.hold = !it.hold; g.updated = nowISO(); logChange({ groupId: g.id, variationId: v.id, exId: it.exId, what: 'status', from: it.hold ? 'active' : 'on hold', to: it.hold ? 'on hold' : 'active' });
-    ui.exDraft = null; save(); render();
+    const [g, v] = gv(); const it = v.items.find(x => x.exId === ui.exSel); const ex = exById(it.exId);
+    const go = reason => {
+      it.hold = !it.hold; g.updated = nowISO();
+      logChange(Object.assign({ groupId: g.id, variationId: v.id, exId: it.exId, name: ex ? ex.name : '', what: 'status', from: it.hold ? 'active' : 'on hold', to: it.hold ? 'on hold' : 'active' }, reason ? { reason } : {}));
+      ui.exDraft = null; save(); render();
+    };
+    if (it.hold) go(''); else reasonAsk('Put on hold?', `${ex ? ex.name : 'This exercise'} stays in the list but is not part of workouts until you make it active again.`, 'Put on hold', go);
   },
   dRetire() {
     const ex = exById(ui.exSel);
-    ask('Retire this exercise?', `${ex.name} will be hidden everywhere. Its history is kept and you can bring it back from the Retired list.`, 'Retire', () => {
-      ex.status = 'retired'; ex.updated = nowISO(); logChange({ exId: ex.id, name: ex.name, what: 'status', from: 'active', to: 'retired' });
+    reasonAsk('Retire this exercise?', `${ex.name} will be hidden everywhere. Its history is kept and you can bring it back from the Retired list.`, 'Retire', reason => {
+      ex.status = 'retired'; ex.updated = nowISO(); logChange(Object.assign({ exId: ex.id, name: ex.name, what: 'status', from: 'active', to: 'retired' }, reason ? { reason } : {}));
       ui.exSel = null; ui.exDraft = null; save(); render();
       toast(`${ex.name} retired`, () => { ex.status = 'active'; ex.updated = nowISO(); save(); render(); });
     });
@@ -1825,6 +2161,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
     if (saved) db = Object.assign(blankDb(), saved, { settings: Object.assign(blankDb().settings, saved.settings || {}) });
   } catch (e) { console.error(e); }
   for (const e of db.exercises) if (e.perSide === undefined) e.perSide = e.sides !== 'lr' && /per side/i.test(e.hint || '');
+  db.exercises.forEach(guessSprType);
   applyTheme();
   if (db.current) { ui.page = 'workout'; ui.open = firstOpen(db.current); }
   render();
