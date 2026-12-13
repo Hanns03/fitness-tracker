@@ -404,3 +404,11 @@ body.timer-on .wk-head .inner { gap: 12px; }
 .hrow.dayoff-row .bar { background: repeating-linear-gradient(var(--faint) 0 6px, transparent 6px 10px); }
 .dayoff .dogrid { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; margin-bottom: 14px; }
 .dayoff .dogrid input, .dayoff .dogrid select { justify-self: start; min-width: 180px; }
+
+/* 4.3: readiness chip in the workout header */
+.rdchip { display: inline-flex; align-items: center; gap: 6px; }
+.rdchip b { display: inline-grid; place-items: center; min-width: 22px; height: 22px; border-radius: 11px; padding: 0 4px; background: var(--gc); color: #111; font-size: 13px; }
+.rdchip b.none { background: transparent; border: 1px dashed var(--faint); color: var(--faint); }
+.ready button.on { background: var(--gc); border-color: var(--gc); color: #111; }
+.wk-editing { color: var(--muted); font-weight: 400; }
+body.timer-on .wk-bar { width: 90px; }

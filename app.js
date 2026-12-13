@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.2.0';
+const VERSION = '4.3.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -334,6 +334,16 @@ function startFlow(gid) {
     <label class="check" style="justify-content:center;margin-top:16px"><input type="checkbox" id="easyStart"> Easy day (targets stay the same, shortfalls are not shown as misses)</label>
     <div class="actions"><button class="btn" data-act="startNoReady" data-g="${g.id}">Start without a score</button><button class="btn" data-act="closeModal">Cancel</button></div>`);
 }
+// 4.3: change readiness after picking it (workout header and History > Edit)
+function readyPickModal() {
+  const s = W(); if (!s) return;
+  const g = groupById(s.groupId) || { color: '#888' };
+  modal(`<h2 style="--gc:${g.color}">How ready do you feel?</h2>
+    <div class="muted">${s.readiness ? `Now ${s.readiness}. Tap a number to change it.` : 'No score yet. Tap a number to add one.'}</div>
+    <div class="ready" style="--gc:${g.color}">${[1, 2, 3, 4, 5].map(n => `<button class="${s.readiness === n ? 'on' : ''}" data-act="readySet" data-n="${n}">${n}</button>`).join('')}</div>
+    <div class="ready-lbl"><span>1 flat</span><span>5 great</span></div>
+    <div class="actions">${s.readiness ? '<button class="btn" data-act="readySet" data-n="0">No score</button>' : ''}<button class="btn" data-act="closeModal">Cancel</button></div>`);
+}
 function newSession(g, readiness, easy) {
   const v = curVar(g);
   const entries = visibleItems(v).map(it => {
@@ -361,8 +371,9 @@ function renderWorkout() {
   const pct = counted.length ? Math.round(nDone / counted.length * 100) : 0;
   const timers = editing ? '' : `<button class="chip" data-act="timer" data-sec="120">2 min</button><button class="chip" data-act="timer" data-sec="180">3 min</button>`;
   const head = `<div class="wk-head" style="--gc:${g.color}"><div class="inner">
-    <div><div class="wk-title">${editing ? 'Editing ' + fmtDate(s.date) + ' · ' : ''}${esc(s.groupName)}</div><div class="wk-var">${esc(s.variationName)}</div></div>
+    <div><div class="wk-title">${esc(s.groupName)}</div><div class="wk-var">${editing ? `<span class="wk-editing">Editing ${fmtDate(s.date)} · </span>` : ''}${esc(s.variationName)}</div></div>
     <div><div class="wk-count">${nDone} of ${counted.length} done</div><div class="wk-bar"><i style="width:${pct}%"></i></div></div>
+    <button class="chip rdchip" data-act="readyPick" title="Change how ready you feel">Ready <b class="${s.readiness ? '' : 'none'}">${s.readiness || '–'}</b></button>
     <button class="chip ${s.easy ? 'on' : ''}" data-act="toggleEasy">${s.easy ? '✓ ' : ''}Easy day</button>
     <span class="spacer"></span>${timers}
     ${editing ? `<button class="btn" data-act="cancelEdit">Cancel</button><button class="btn green" data-act="saveEdit">Save changes</button>`
@@ -1998,6 +2009,8 @@ const A = {
   },
   openEx(b) { ui.open = Number(b.dataset.i); ui.skipMenu = null; ui.wEdit = null; ui.noteEdit = null; render(); },
   fold() { ui.open = -1; ui.skipMenu = null; ui.wEdit = null; ui.noteEdit = null; render(); },
+  readyPick() { readyPickModal(); },
+  readySet(b) { const s = W(); if (!s) return; const n = Number(b.dataset.n); s.readiness = n || null; touch(s); closeModal(); render(); },
   toggleEasy() { const s = W(); s.easy = !s.easy; touch(s); render(); },
   timer(b) { startTimer(Number(b.dataset.sec)); },
   stopTimer() { stopTimer(); },
