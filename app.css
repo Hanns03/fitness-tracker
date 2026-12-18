@@ -108,6 +108,8 @@ h2 { font-size: 18px; margin: 26px 0 10px; }
 .dot { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--faint); flex: none; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
 .dot.ok { background: var(--green); border-color: var(--green); color: #06180d; }
 .dot.skip { background: var(--faint); border-color: var(--faint); color: var(--bg); }
+/* 4.4: some sets recorded, not all: green pie slice grows with each set */
+.dot.part { border-color: var(--green); background: conic-gradient(var(--green) 0 var(--p), transparent var(--p) 100%); }
 .ex-open { background: var(--panel); border: 2px solid var(--gc); border-radius: 12px; padding: 16px 18px; }
 .ex-open .top { display: flex; gap: 12px; align-items: flex-start; }
 .ex-open .name { font-size: 19px; font-weight: 700; }

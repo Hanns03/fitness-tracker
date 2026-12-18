@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.3.0';
+const VERSION = '4.4.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -396,6 +396,8 @@ function rowHtml(s, e, i) {
     dot = entryAnyDone(e) ? '<span class="dot ok">✓</span>' : '<span class="dot skip">–</span>';
     sm = [loadText(e), e.sets.filter(x => x.st || !x.b).map(x => setText(x, e.sides)).join(' / ')].filter(Boolean).join(' · ');
   } else {
+    const req = entryRequired(e), nRec = req.filter(x => x.st).length;
+    if (nRec) dot = `<span class="dot part" style="--p:${Math.round(nRec / req.length * 100)}%" title="${nRec} of ${req.length} sets recorded"></span>`;
     const t = e.sets.filter(x => !x.b).map(x => x.t ?? '').join(' ');
     sm = [loadText(e), t + (e.sets.some(x => x.b) ? ' + bonus' : '')].filter(Boolean).join(' · ');
     if (e.optional) tags = '<span class="tag">optional</span>';
