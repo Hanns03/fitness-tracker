@@ -2371,12 +2371,12 @@ document.addEventListener('drop', ev => {
 document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exercises') render(); });
 
 /* ================= starter screen (4.5.0) ================= */
-/* Shows at least 1.2 s from launch (about 0.9 s of hold), then fades in 0.3 s. A tap or click skips it. */
+/* Shows at least 2.4 s from launch (about 2.1 s of hold), then fades in 0.3 s. A tap or click skips it. */
 function hideSplash() {
   const s = $('#splash'); if (!s || s.dataset.going) return;
   s.dataset.going = '1';
   const go = () => { s.classList.add('out'); setTimeout(() => { s.remove(); const c = $('#splashCss'); if (c) c.remove(); }, 320); };
-  const wait = Math.max(0, 900 - performance.now());
+  const wait = Math.max(0, 2100 - performance.now());
   s.addEventListener('click', go, { once: true });
   setTimeout(go, wait);
 }
