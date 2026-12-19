@@ -1,6 +1,6 @@
 {
-  "name": "Fitness Tracker",
-  "short_name": "Fitness",
+  "name": "My Fitness",
+  "short_name": "My Fitness",
   "id": "/fitness-tracker/",
   "start_url": "./",
   "scope": "./",

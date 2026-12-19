@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.4.0';
+const VERSION = '4.5.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -247,6 +247,7 @@ function applyTheme() {
   const eff = t === 'match' ? (mq.matches ? 'light' : 'dark') : t;
   document.documentElement.dataset.theme = eff;
   document.querySelector('meta[name=theme-color]').content = eff === 'light' ? '#f3f5f9' : '#0e1117';
+  try { localStorage.setItem('ft-theme', t); } catch (e) {}
 }
 mq.addEventListener('change', applyTheme);
 
@@ -1251,7 +1252,7 @@ function renderSettings() {
     ${syncCard()}
     <div class="card set-sec"><h3>Change log</h3><p class="muted" style="margin-top:0">Every change to a target, weight or springs is logged here with its date.</p>
       <div class="chlog">${ch || '<div class="muted">No changes yet.</div>'}</div></div>
-    <div class="version">Fitness Tracker · version ${VERSION}</div></div>`;
+    <div class="version">My Fitness · version ${VERSION}</div></div>`;
 }
 
 /* ================= Backup / restore / merge ================= */
@@ -1281,7 +1282,7 @@ async function backup() {
 }
 function newer(a, b) { return (a.updated || '') > (b.updated || ''); }
 function mergeIn(data) {
-  if (!data || data.app !== 'fitness-tracker') throw new Error('This is not a Fitness Tracker file.');
+  if (!data || data.app !== 'fitness-tracker') throw new Error('This is not a My Fitness file.');
   const n = { sessions: 0, exercises: 0, groups: 0 };
   for (const e of data.exercises || []) {
     const i = db.exercises.findIndex(x => x.id === e.id);
@@ -1329,7 +1330,7 @@ function pickRestore() {
       text = text.replace(/^\uFEFF/, '').trim();
       if (!text) throw new Error('The file is empty. If it is in OneDrive, it may not have finished downloading yet.');
       let data;
-      try { data = JSON.parse(text); } catch (e) { throw new Error(`"${f.name}" is not a Fitness Tracker backup. Choose a file that ends in .json, such as fitness-backup-2026-12-07.json or fitness-data.json.`); }
+      try { data = JSON.parse(text); } catch (e) { throw new Error(`"${f.name}" is not a My Fitness backup. Choose a file that ends in .json, such as fitness-backup-2026-12-07.json or fitness-data.json.`); }
       const n = mergeIn(data);
       for (const [id, d] of Object.entries(data.photos || {})) if (typeof d === 'string' && d.startsWith('data:image/') && !(await getPhoto(id))) await putPhoto(id, d);
       await flush(); render();
@@ -1520,7 +1521,7 @@ async function photoPump() {
 }
 async function connectSync(text) {
   const p = parseSyncText(text);
-  if (p && p.wrong) return 'That is the Shopping List sync code. The Fitness Tracker has its own Google Sheet and script; its code starts with FT~.';
+  if (p && p.wrong) return 'That is the My Shopping sync code. My Fitness has its own Google Sheet and script; its code starts with FT~.';
   if (!p) return /\/dev\b/.test(text || '') ? 'That is the test link. In Apps Script use Deploy > Manage deployments and copy the Web app link that ends in /exec.' : "That doesn't look like a sync code or link. Paste the sync code from your other computer (it starts with FT~), or for the very first computer the Google Web app link ending in /exec.";
   const key = p.key || randomKey();
   const res = await callSync(p.url, { action: 'claim', key });
@@ -1530,7 +1531,7 @@ async function connectSync(text) {
     if (res.error === 'network' || res.error === 'offline') return "Google didn't answer. Check you're online, and in Apps Script check Deploy > Manage deployments: Execute as Me, and Who has access Anyone (not Anyone with a Google account).";
     return syncErrorText(res.error);
   }
-  if (res.app !== 'fitness-tracker') return "That link belongs to a different script (perhaps the Shopping List's). Use the Web app link from the Fitness Tracker's own Google Sheet.";
+  if (res.app !== 'fitness-tracker') return "That link belongs to a different script (perhaps My Shopping's). Use the Web app link from My Fitness's own Google Sheet.";
   db.sync = { url: p.url, key, cursor: 0, last: 0, h: {}, up: {}, sheet: res.sheet || '' };
   await IDB.set('db', db);
   updateSyncUi();
@@ -1540,7 +1541,7 @@ async function connectSync(text) {
 function syncSetupBox() {
   modal(`<h2>Connect to sync</h2>
     <p class="muted" style="margin-top:0"><b>Another computer already syncing?</b> Paste its sync code (on that computer: Settings, Sync with Google Sheet, Copy sync code). It starts with FT~.</p>
-    <p class="muted"><b>Very first computer?</b> Paste the Web app link from your Fitness Tracker Google Sheet's Apps Script (it ends in /exec). The guide shows the steps.</p>
+    <p class="muted"><b>Very first computer?</b> Paste the Web app link from your My Fitness Google Sheet's Apps Script (it ends in /exec). The guide shows the steps.</p>
     <div class="field"><label>Sync code or link</label><textarea id="syncIn" rows="3" spellcheck="false" autocomplete="off" style="width:100%;font-family:ui-monospace,monospace;font-size:13px"></textarea></div>
     <p id="syncErr" class="sync-err-text"></p>
     <div class="actions"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" id="syncGoBtn" data-act="syncGo">Connect</button></div>`);
@@ -1619,9 +1620,9 @@ function healthMarkdown() {
   const med = v => { if (!v.length) return 0; v = v.slice().sort((x, y) => x - y); const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
   const round = n => Math.round(n * 10) / 10;
 
-  L.push('# Fitness Tracker: health summary', '');
+  L.push('# My Fitness: health summary', '');
   const appS = all.filter(s => !s.imported), impS = all.filter(s => s.imported);
-  L.push(`Exported ${fmtD(today)} from the Fitness Tracker app. Covers ${fmtD(all[0].date)} to ${fmtD(all[all.length - 1].date)}: ${all.length} sessions.`, '');
+  L.push(`Exported ${fmtD(today)} from the My Fitness app. Covers ${fmtD(all[0].date)} to ${fmtD(all[all.length - 1].date)}: ${all.length} sessions.`, '');
   L.push(`- **Recorded in the app:** ${appS.length} session${appS.length === 1 ? '' : 's'}${appS.length ? ` (${fmtD(appS[0].date)} to ${fmtD(appS[appS.length - 1].date)})` : ''}. These are reliable and are the only ones used in the headline, the pain and skip counts and the month-by-month pain and skip columns.`);
   if (impS.length) L.push(`- **Imported from John's old Excel log:** ${impS.length} sessions (${fmtD(impS[0].date)} to ${fmtD(impS[impS.length - 1].date)}). That log was filled in inconsistently: notes were often copied forward from one session to the next, and dropped exercises (for example Pull Ups) stayed listed as skipped. They are kept for long-term trends in the per-exercise table and listed at the end under "Imported history".`);
   L.push('');
@@ -2369,6 +2370,17 @@ document.addEventListener('drop', ev => {
 });
 document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exercises') render(); });
 
+/* ================= starter screen (4.5.0) ================= */
+/* Shows at least 1.2 s from launch (about 0.9 s of hold), then fades in 0.3 s. A tap or click skips it. */
+function hideSplash() {
+  const s = $('#splash'); if (!s || s.dataset.going) return;
+  s.dataset.going = '1';
+  const go = () => { s.classList.add('out'); setTimeout(() => { s.remove(); const c = $('#splashCss'); if (c) c.remove(); }, 320); };
+  const wait = Math.max(0, 900 - performance.now());
+  s.addEventListener('click', go, { once: true });
+  setTimeout(go, wait);
+}
+
 /* ================= start ================= */
 (async function init() {
   try {
@@ -2382,7 +2394,7 @@ document.addEventListener('dragend', () => { dragId = null; if (ui.page === 'exe
   applyTheme();
   if (db.current) { ui.page = 'workout'; ui.open = firstOpen(db.current); }
   render();
-  $('#loading').remove();
+  hideSplash();
   tidyPhotos().catch(() => {});
   updateSyncUi(); scheduleSync(300);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

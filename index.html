@@ -6,23 +6,47 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0e1117">
-<title>Fitness Tracker</title>
+<title>My Fitness</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Fitness">
+<meta name="apple-mobile-web-app-title" content="My Fitness">
+<style id="splashCss">
+#splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;
+ background:#0e1117;color:#f2f3f5;font-family:"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+ transition:opacity .3s ease;cursor:pointer;-webkit-user-select:none;user-select:none;padding-bottom:6vh}
+html[data-theme="light"] #splash{background:#f3f5f9;color:#1a1f2b}
+#splash.out{opacity:0;pointer-events:none}
+#splash .sp-ic{width:108px;height:108px;border-radius:24px;display:block;
+ box-shadow:0 0 42px 12px rgba(163,113,247,.34);animation:spIn .35s ease-out both,spGlow 2.4s ease-in-out .35s infinite}
+html[data-theme="light"] #splash .sp-ic{box-shadow:0 0 36px 10px rgba(130,95,220,.22)}
+#splash .sp-nm{font-size:25px;font-weight:700;margin-top:22px;letter-spacing:.2px;animation:spIn .35s ease-out .05s both}
+#splash .sp-cr{position:absolute;left:0;right:0;bottom:calc(42px + env(safe-area-inset-bottom));text-align:center;animation:spFade .4s ease-out .15s both}
+#splash .sp-ln{width:40px;height:2px;border-radius:1px;background:#4b5160;margin:0 auto 11px}
+html[data-theme="light"] #splash .sp-ln{background:#c3c7d0}
+#splash .sp-by{display:block;font-size:10px;letter-spacing:4px;color:#7d8494;margin-bottom:6px;padding-left:4px}
+#splash .sp-j{font-size:14px;letter-spacing:5px;font-weight:600;padding-left:5px;white-space:pre}
+@keyframes spIn{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+@keyframes spFade{from{opacity:0}to{opacity:1}}
+@keyframes spGlow{50%{box-shadow:0 0 56px 18px rgba(163,113,247,.5)}}
+@media (prefers-reduced-motion:reduce){#splash *{animation:none!important}}
+</style>
+<script>/* starter screen: use the app's own Dark / Light / Match setting before anything else draws */
+try{var t=localStorage.getItem('ft-theme')||'dark';if(t==='match')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t;
+if(t==='light')document.querySelector('meta[name=theme-color]').content='#f3f5f9';}catch(e){}</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div id="loading" class="loading">
-  <div class="loading-ring"></div>
-  <div class="loading-text">Fitness Tracker</div>
+<div id="splash" role="img" aria-label="My Fitness, by J-14 Projects">
+  <img class="sp-ic" src="icon-512.png" alt="">
+  <div class="sp-nm">My Fitness</div>
+  <div class="sp-cr"><div class="sp-ln"></div><span class="sp-by">BY</span><span class="sp-j">J-14  PROJECTS</span></div>
 </div>
 <div id="installNote" class="install-note" hidden></div>
 <div class="shell">
   <nav id="side" class="side">
-    <div class="brand"><img src="icon-192.png" alt="">Fitness Tracker</div>
+    <div class="brand"><img src="icon-192.png" alt="">My Fitness</div>
     <button data-nav="today">Today</button>
     <button data-nav="progress">Progress</button>
     <button data-nav="history">History</button>
