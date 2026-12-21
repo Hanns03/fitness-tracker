@@ -99,8 +99,22 @@ h2 { font-size: 18px; margin: 26px 0 10px; }
 .ex-row:hover { border-color: var(--faint); }
 .ex-row .nm { flex: 1; }
 .ex-row .sm { color: var(--muted); font-size: 13px; text-align: right; }
-.ex-row.hold { opacity: .45; cursor: default; }
-.ex-row.hold:hover { border-color: var(--line); }
+.ex-row.hold { opacity: .45; }
+.ex-row.hold:hover { opacity: .7; }
+/* 4.6 try an on-hold exercise */
+/* opened on-hold card: amber border, ON HOLD banner, sets greyed */
+.ex-open.onhold { border: 2px solid var(--amber) !important; }
+.ex-open.onhold .sets { opacity: .35; pointer-events: none; }
+.holdban { display: flex; align-items: center; gap: 16px; margin: 14px 0 6px; padding: 14px 18px; border-radius: 10px; background: color-mix(in srgb, var(--amber) 16%, transparent); border: 2px solid var(--amber); }
+.holdban .ic { font-size: 30px; line-height: 1; color: var(--amber); }
+.holdban .t { flex: 1; }
+.holdban .t b { display: block; font-size: 20px; letter-spacing: 2px; color: var(--amber); }
+.holdban .t span { color: var(--text); font-size: 14px; }
+.btn.trybig { background: #a371f7; color: #fff; border-color: #a371f7; font-weight: 600; font-size: 16px; padding: 10px 18px; }
+.btn.trybig:hover { filter: brightness(1.08); }
+.tag.try { border-color: var(--gc, var(--blue)); color: var(--text); }
+.tag.try.act { border-color: #2fbf7166; color: var(--green); }
+.btn.mkact { border-color: var(--green); color: var(--green); }
 .dot { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--faint); flex: none; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
 .dot.ok { background: var(--green); border-color: var(--green); color: #06180d; }
 .dot.skip { background: var(--faint); border-color: var(--faint); color: var(--bg); }

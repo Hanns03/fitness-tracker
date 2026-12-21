@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.5.0';
+const VERSION = '4.6.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -361,6 +361,20 @@ function newSession(g, readiness, easy) {
 
 /* ================= Workout ================= */
 function W() { return ui.editDraft || db.current; }
+/* 4.6: the plan item (group > variation > item) this session entry came from, if it is still on hold */
+function planItem(s, e) {
+  const g = groupById(s.groupId), v = g && g.variations.find(x => x.id === s.variationId);
+  const it = v && v.items.find(x => x.exId === e.exId);
+  return it && it.hold ? { g, v, it } : null;
+}
+function lastHoldChange(s, e) {
+  const cs = db.changes.filter(c => c.exId === e.exId && c.what === 'status' && c.to === 'on hold' && (!c.groupId || c.groupId === s.groupId));
+  return cs.length ? cs[cs.length - 1] : null;
+}
+function setPlanHold(p, hold, name, reason) {
+  p.it.hold = hold; p.g.updated = nowISO();
+  logChange(Object.assign({ groupId: p.g.id, variationId: p.v.id, exId: p.it.exId, name, what: 'status', from: hold ? 'active' : 'on hold', to: hold ? 'on hold' : 'active' }, reason ? { reason } : {}));
+}
 function firstOpen(s) { const i = s.entries.findIndex(e => !entryComplete(e)); return i; }
 function renderWorkout() {
   const s = W();
@@ -382,7 +396,7 @@ function renderWorkout() {
   </div></div>`;
   const allPlan = g.between && s.entries.some(e => !entryComplete(e))
     ? `<button class="allplan" data-act="allPlanned">✓ All done as planned <span class="muted" style="font-weight:400">(then change only what was different)</span></button>` : '';
-  const list = s.entries.map((e, i) => i === ui.open && !e.hold ? openCard(s, e, i, g) : rowHtml(s, e, i)).join('');
+  const list = s.entries.map((e, i) => i === ui.open ? openCard(s, e, i, g) : rowHtml(s, e, i)).join('');
   const done = ui.open === -1 && s.entries.every(entryComplete)
     ? `<div class="alldone">All exercises recorded. ${editing ? 'Save your changes' : 'Press Finish'} when you are ready.</div>` : '';
   return `<div class="page" style="--gc:${g.color}">${head}${allPlan}<div class="ex-list">${list}</div>${done}
@@ -403,8 +417,9 @@ function rowHtml(s, e, i) {
     sm = [loadText(e), t + (e.sets.some(x => x.b) ? ' + bonus' : '')].filter(Boolean).join(' · ');
     if (e.optional) tags = '<span class="tag">optional</span>';
   }
+  if (e.tried && !e.madeActive) tags += entryComplete(e) ? '<span class="tag try">tried today · still on hold</span>' : '<span class="tag try">trying today</span>';
   if (e.note && !s.imported) tags += '<span class="tag note" title="Has a note">✎ note</span>';
-  return `<button class="ex-row ${e.hold ? 'hold' : ''}" ${e.hold ? 'disabled' : `data-act="openEx" data-i="${i}"`}>${dot}<span class="nm">${esc(e.name)}${tags}</span><span class="sm">${esc(sm)}</span></button>`;
+  return `<button class="ex-row ${e.hold ? 'hold' : ''}" data-act="openEx" data-i="${i}" ${e.hold ? 'title="On hold. Open to see it, or to try it today."' : ''}>${dot}<span class="nm">${esc(e.name)}${tags}</span><span class="sm">${esc(sm)}</span></button>`;
 }
 function openCard(s, e, i, g) {
   const editing = !!ui.editDraft;
@@ -446,11 +461,25 @@ function openCard(s, e, i, g) {
       `<button class="${e.effort === k ? 'on' : ''}" data-act="effort" data-i="${i}" data-k="${k}">${l}</button>`).join('')}</span>` : '';
     foot = `<div class="ex-foot">${eff}<span class="spacer"></span><button class="btn primary" data-act="next" data-i="${i}">Next exercise ›</button></div>`;
   }
-  return `<div class="ex-open" data-card="${i}">
+  if (e.hold) {   // 4.6: look only, with the amber ON HOLD banner; sets greyed until Try today
+    const hc = lastHoldChange(s, e);
+    const since = hc ? `Since ${shortDate(hc.date)}${hc.reason ? ' · why: ' + esc(hc.reason) : ''}. ` : '';
+    const ro = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType))
+      : `<span class="muted" style="font-size:13.5px">${esc(loadText(e) || 'body weight')}</span>`;
+    return `<div class="ex-open onhold" data-card="${i}">
     <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}${photoTag(exById(e.exId))}</div>
       ${e.hint ? `<div class="hint">${esc(e.hint)}</div>` : ''}
       ${lastLine ? `<div class="last">${lastLine}</div>` : '<div class="last">No earlier record yet</div>'}${prevNoteHtml}</div>
-      <div class="row">${e.optional ? `<button class="btn small" data-act="notToday" data-i="${i}">Not today</button>` : ''}${load}
+      <div class="row">${ro}<button class="btn small" data-act="fold" title="Close">✕</button></div></div>
+    <div class="holdban"><span class="ic">⏸</span><div class="t"><b>ON HOLD</b><span>${since}Not part of your plan right now.</span></div>
+      <button class="btn trybig" data-act="tryHold" data-i="${i}">▶ Try today</button></div>
+    <div class="sets" inert>${sets}</div></div>`;
+  }
+  return `<div class="ex-open" data-card="${i}">
+    <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}${e.tried ? (e.madeActive ? '<span class="tag try act">active again</span>' : '<span class="tag try">on hold · trying today</span>') : ''}${photoTag(exById(e.exId))}</div>
+      ${e.hint ? `<div class="hint">${esc(e.hint)}</div>` : ''}
+      ${lastLine ? `<div class="last">${lastLine}</div>` : '<div class="last">No earlier record yet</div>'}${prevNoteHtml}</div>
+      <div class="row">${e.tried && !e.madeActive && !editing && planItem(s, e) ? `<button class="btn small mkact" data-act="makeActive" data-i="${i}" title="Back in your plan from the next workout">✓ Make active again</button>` : ''}${e.tried && !e.madeActive && !e.sets.some(x => x.st) ? `<button class="btn small" data-act="backHold" data-i="${i}">Back on hold</button>` : ''}${e.optional ? `<button class="btn small" data-act="notToday" data-i="${i}">Not today</button>` : ''}${load}
       <button class="btn small" data-act="fold" title="Close">✕</button></div></div>
     ${wpop}<div class="sets">${sets}</div>${extraLine}${foot}</div>`;
 }
@@ -1125,7 +1154,8 @@ function renderHistoryDetail() {
     }).join('');
     const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType)) : `<span class="muted">${esc(loadText(e))}</span>`;
     const eff = e.effort ? `<span class="tag">${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1]}</span>` : '';
-    return `<div class="entry"><div class="row"><b>${esc(e.name)}</b>${eff}<span class="spacer"></span>${load}</div>
+    const tr = e.tried ? `<span class="tag try">${e.madeActive ? 'tried while on hold, made active' : 'tried while on hold'}</span>` : '';
+    return `<div class="entry"><div class="row"><b>${esc(e.name)}</b>${tr}${eff}<span class="spacer"></span>${load}</div>
       <div class="chips">${chips}</div>${e.note ? (s.imported ? `<div class="xlnote">Excel note: ${esc(e.note)}</div>` : `<div class="unote">✎ ${esc(e.note)}</div>`) : ''}</div>`;
   }).join('');
   return `<div class="page hdetail" style="--gc:${g ? g.color : '#888'}"><button class="btn small" data-act="hBack">‹ All sessions</button>
@@ -1635,6 +1665,7 @@ function healthMarkdown() {
   L.push('- **Reps:** arm exercises are recorded per arm as L and R. Exercises marked "per side" record one number that was done on EACH side. All totals below count both sides.');
   L.push('- **Total work** = reps × kg for weighted exercises, reps × spring kg for Pilates spring exercises, and reps only for body weight exercises.');
   L.push('- **Set results:** "15/15" = done 15, target 15. P = stopped because of pain, S = skipped, with the reason given. "extra" = a set added on the day beyond the plan; "bonus" = an optional extra set.');
+  L.push('- **Tried while on hold:** an exercise that is on hold in the plan but John chose to do on the day (felt good). Recorded and counted like any other; it stays on hold in the plan unless the line says it was made active again (also in the Changes list). Column tried_on_hold = yes in the sets CSV.');
   L.push('- **Easy day** = a lighter day chosen at the start; shortfalls are not misses. **Readiness** = how ready John felt, 1 (flat) to 5 (great).');
   L.push('- **Source:** every session in the logs is marked "app" or "from Excel".');
   L.push('- **Companion files:** fitness-health-sets-DATE.csv (one row per set, per side for L and R) and fitness-health-sessions-DATE.csv (one row per session, plus one row per day off with day_type day_off or away) hold the same data for calculations, linked by session_id. Empty columns are things the app does not record yet.');
@@ -1802,7 +1833,8 @@ function healthMarkdown() {
         return val + (x.t != null && !x.b ? '/' + x.t : '') + (x.b ? ' bonus' : '') + (x.x ? ' extra' : '');
       }).join(', ') + (e.sides !== 'lr' && exPerSide(ex) ? ' (each side)' : '');
       const eff = e.effort ? ` · felt ${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1].toLowerCase()}` : '';
-      L.push(`- ${md(e.name)}${ld ? ', ' + md(ld) : ''}: ${md(body)}${eff}${e.note ? ` · ${s.imported ? 'Excel note' : 'note'}: ${md(e.note)}` : ''}`);
+      const tried = e.tried ? ` (tried while on hold${e.madeActive ? ', then made active again' : ''})` : '';
+      L.push(`- ${md(e.name)}${tried}${ld ? ', ' + md(ld) : ''}: ${md(body)}${eff}${e.note ? ` · ${s.imported ? 'Excel note' : 'note'}: ${md(e.note)}` : ''}`);
     }
     L.push('');
   };
@@ -1823,7 +1855,7 @@ function csvText(rows) {
 }
 const hhmm = ms => { if (!ms) return ''; const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 function healthCsvSets() {
-  const head = ['date', 'session_id', 'source', 'group', 'exercise', 'set', 'side', 'load_kg', 'springs', 'resistance_profile', 'resistance_kg', 'reps_done', 'reps_target', 'rir', 'status', 'reason', 'note', 'set_type'];
+  const head = ['date', 'session_id', 'source', 'group', 'exercise', 'set', 'side', 'load_kg', 'springs', 'resistance_profile', 'resistance_kg', 'reps_done', 'reps_target', 'rir', 'status', 'reason', 'note', 'set_type', 'tried_on_hold'];
   const rows = [head];
   for (const s of liveSessions().sort(sessionSort)) {
     const src = s.imported ? 'excel' : 'app';
@@ -1833,7 +1865,7 @@ function healthCsvSets() {
       const load = e.measure === 'kg' ? (e.weight ?? '') : '', spr = e.measure === 'springs' ? (e.springs || []).join(' ') : '';
       const sprType = e.measure === 'springs' && ex && ex.springType ? (SPR_TYPES.find(x => x[0] === ex.springType) || [0, ''])[1] : '';
       const sprKg = e.measure === 'springs' ? springKg(e.springs, ex && ex.springType) ?? '' : '';
-      const whole = st => rows.push([...base, '', '', load, spr, sprType, sprKg, '', '', '', st, '', e.note || '', '']);
+      const whole = st => rows.push([...base, '', '', load, spr, sprType, sprKg, '', '', '', st, '', e.note || '', '', '']);
       if (e.hold) { whole('on_hold'); continue; }
       if (e.replaced) { whole('substituted'); continue; }
       if (e.notToday) { whole('not_today'); continue; }
@@ -1844,7 +1876,7 @@ function healthCsvSets() {
         const status = x.st === 'done' ? 'done' : x.st === 'pain' ? 'pain' : x.st === 'skip' ? 'skipped' : 'not_done';
         const reason = x.why ? (REASONS.find(r => r[0] === x.why) || [0, x.why])[1].toLowerCase() : '';
         const type = x.b ? 'bonus' : x.x ? 'extra' : 'normal';
-        const row = (side, v) => { rows.push([...base, n, side, load, spr, sprType, sprKg, status === 'done' ? v ?? '' : '', x.b ? '' : x.t ?? '', '', status, reason, noteOnce ? '' : e.note || '', type]); noteOnce = true; };
+        const row = (side, v) => { rows.push([...base, n, side, load, spr, sprType, sprKg, status === 'done' ? v ?? '' : '', x.b ? '' : x.t ?? '', '', status, reason, noteOnce ? '' : e.note || '', type, e.tried ? 'yes' : '']); noteOnce = true; };
         if (e.sides === 'lr' && (x.r != null || x.st !== 'done')) { row('L', x.v); row('R', x.r); }
         else if (e.sides === 'lr') row('each arm', x.v);       // old Excel: one number = each arm
         else if (exPerSide(ex)) row('each side', x.v);
@@ -1950,7 +1982,7 @@ function exportXlsx() {
         r.push(t === '-' ? '' : /^\d+(\.\d+)?$/.test(t) ? Number(t) : (e.sides === 'lr' && x.r != null && x.st === 'done' ? `L${fmtNum(x.v)} R${fmtNum(x.r)}` : t));
       }
       r.push([...new Set(e.sets.map(x => x.why).filter(Boolean))].join(', '), (EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1],
-        e.hold ? 'on hold' : e.notToday ? 'not today' : e.replaced ? 'did Pilates instead' : '', e.note || '');
+        e.hold ? 'on hold' : e.notToday ? 'not today' : e.replaced ? 'did Pilates instead' : e.tried ? 'tried while on hold' : '', e.note || '');
       rows.push(r);
     }
   }
@@ -2065,6 +2097,20 @@ const A = {
   unskip(b) { const s = W(), st = s.entries[b.dataset.i].sets[b.dataset.k]; st.st = null; st.why = null; touch(s); render(); },
   effort(b) { const s = W(), i = Number(b.dataset.i); s.entries[i].effort = b.dataset.k; touch(s); moveNext(s, i); render(); },
   next(b) { const s = W(); moveNext(s, Number(b.dataset.i)); render(); },
+  tryHold(b) { const s = W(), i = Number(b.dataset.i), e = s.entries[i]; e.hold = false; e.tried = true; ui.open = i; touch(s); render(); },
+  backHold(b) {
+    const s = W(), i = Number(b.dataset.i), e = s.entries[i];
+    e.hold = true; delete e.tried; delete e.madeActive; ui.open = firstOpen(s); touch(s); render();
+  },
+  makeActive(b) {
+    const s = W(), i = Number(b.dataset.i), e = s.entries[i], p = planItem(s, e);
+    if (!p) return;
+    setPlanHold(p, false, e.name, 'felt good when tried in a workout');
+    e.madeActive = true; touch(s); save(); render();
+    toast(`${e.name} is active again from the next workout`, () => {
+      p.it.hold = false; setPlanHold(p, true, e.name, 'undo'); e.madeActive = false; touch(s); save(); render();
+    });
+  },
   notToday(b) { const s = W(), i = Number(b.dataset.i); s.entries[i].notToday = true; touch(s); moveNext(s, i); render(); toast('Marked "Not today"', () => { s.entries[i].notToday = false; touch(s); ui.open = i; render(); }); },
   allPlanned() {
     const s = W();
