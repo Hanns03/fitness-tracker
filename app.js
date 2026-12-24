@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.6.0';
+const VERSION = '4.7.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -180,21 +180,36 @@ function upNextFrom(ss) {
 }
 // skipped days count as used, so they are part of the order
 function upNext() { return upNextFrom(orderEvents()); }
+/* 4.7 timed exercises (measure 'time', e.g. Plank): targets and set values are whole seconds.
+   Shown as "45 s" under a minute and "1:15" from a minute. Seconds never count as reps. */
+const isTime = e => !!e && e.measure === 'time';
+const durText = n => { n = Math.round(Number(n) || 0); return n < 60 ? `${n} s` : mmss(n); };
+const durIn = n => n == null || n === '' ? '' : Number(n) < 60 ? String(n) : mmss(Number(n));   // for the boxes
+const durUnit = str => /:/.test(str) ? 'min' : 's';
+function parseDur(str) {   // 45, 45 s, 1:15 -> seconds; null when empty or not a time
+  const x = String(str ?? '').trim().toLowerCase().replace(/\s*(s|sec|secs|seconds|min)\.?$/, '');
+  let m = x.match(/^(\d+):(\d{0,2})$/);
+  if (m) return Number(m[1]) * 60 + Number(m[2] || 0);
+  m = x.match(/^\d+([.,]\d+)?$/);
+  return m ? Math.round(Number(x.replace(',', '.'))) : null;
+}
+const tgText = (arr, time) => time ? arr.map(durText).join(' / ') : arr.join('-');   // for the change log
 /* value colours from the Excel file */
-function valClass(v, t, easy) {
+function valClass(v, t, easy, time) {
   if (v == null || v === '' || t == null) return '';
   const d = Number(v) - Number(t);
   if (d > 0) return 'v-above';
   if (d === 0) return 'v-on';
   if (easy) return 'v-soft';
-  return d >= -2 ? 'v-amber' : 'v-red';
+  return d >= (time ? -Math.max(5, Number(t) * 0.1) : -2) ? 'v-amber' : 'v-red';
 }
-function setText(s, sides) {
+function setText(s, sides, time) {
+  const f = time ? durText : fmtNum;
   if (s.st === 'skip') return 'S';
   if (s.st === 'pain') return 'P';
   if (s.v == null) return '-';
-  if (sides === 'lr' && s.r != null && s.r !== s.v) return `L${fmtNum(s.v)} R${fmtNum(s.r)}`;
-  return fmtNum(s.v);
+  if (sides === 'lr' && s.r != null && s.r !== s.v) return `L${f(s.v)} R${f(s.r)}`;
+  return f(s.v);
 }
 function loadText(e) {
   if (e.measure === 'kg') return e.weightText || (e.weight != null ? `${fmtNum(e.weight)} kg` : 'kg ?');
@@ -205,7 +220,7 @@ function planText(it, ex) {
   const parts = [];
   if (ex.measure === 'kg') parts.push(it.weight != null ? `${fmtNum(it.weight)} kg` : 'kg ?');
   if (ex.measure === 'springs') parts.push(`springs ${(it.springs || []).join(' ')}`);
-  let t = it.targets.join(' ');
+  let t = isTime(ex) ? it.targets.map(durText).join(' / ') : it.targets.join(' ');
   if (it.bonus) t += ' + bonus';
   parts.push(t);
   return parts.join(' · ');
@@ -227,6 +242,7 @@ function prevNote(exId, beforeId) {
   return null;
 }
 function sessionReps(s) { return s.entries.reduce((n, e) => n + entryReps(e, exById(e.exId)).n, 0); }
+function sessionHeld(s) { return s.entries.reduce((n, e) => n + entryHeld(e, exById(e.exId)), 0); }   // seconds
 function logChange(c) {
   db.changes.push(Object.assign({ id: uid(), at: nowISO(), date: isoDate() }, c));
 }
@@ -409,11 +425,11 @@ function rowHtml(s, e, i) {
   else if (e.notToday) { dot = '<span class="dot skip">–</span>'; tags = '<span class="tag">not today</span>'; sm = ''; }
   else if (entryComplete(e)) {
     dot = entryAnyDone(e) ? '<span class="dot ok">✓</span>' : '<span class="dot skip">–</span>';
-    sm = [loadText(e), e.sets.filter(x => x.st || !x.b).map(x => setText(x, e.sides)).join(' / ')].filter(Boolean).join(' · ');
+    sm = [loadText(e), e.sets.filter(x => x.st || !x.b).map(x => setText(x, e.sides, isTime(e))).join(' / ')].filter(Boolean).join(' · ');
   } else {
     const req = entryRequired(e), nRec = req.filter(x => x.st).length;
     if (nRec) dot = `<span class="dot part" style="--p:${Math.round(nRec / req.length * 100)}%" title="${nRec} of ${req.length} sets recorded"></span>`;
-    const t = e.sets.filter(x => !x.b).map(x => x.t ?? '').join(' ');
+    const t = e.sets.filter(x => !x.b).map(x => isTime(e) && x.t != null ? durText(x.t) : x.t ?? '').join(isTime(e) ? ' / ' : ' ');
     sm = [loadText(e), t + (e.sets.some(x => x.b) ? ' + bonus' : '')].filter(Boolean).join(' · ');
     if (e.optional) tags = '<span class="tag">optional</span>';
   }
@@ -426,11 +442,11 @@ function openCard(s, e, i, g) {
   let load = '';
   if (e.measure === 'kg') load = `<button class="wpill" data-act="wEdit" data-i="${i}">${esc(e.weightText || (e.weight != null ? fmtNum(e.weight) + ' kg' : 'set kg'))} ▾</button>`;
   else if (e.measure === 'springs') load = springsHtml(e.springs || [], `data-act="spring" data-i="${i}"`, false, springKg(e.springs, (exById(e.exId) || {}).springType));
-  else load = '<span class="muted" style="font-size:13.5px">body weight</span>';
+  else load = '<span class="muted" style="font-size:13.5px">' + (isTime(e) ? 'time held' : 'body weight') + '</span>';
   const lt = lastTime(e.exId, s.id);
   let lastLine = '';
   if (lt) {
-    const vals = lt.entry.sets.filter(x => x.st).map(x => setText(x, lt.entry.sides)).join(' / ');
+    const vals = lt.entry.sets.filter(x => x.st).map(x => setText(x, lt.entry.sides, isTime(lt.entry))).join(' / ');
     const ld = loadText(lt.entry);
     lastLine = `Last time (${shortDate(lt.date)}): ${esc(vals)}${ld ? ' · ' + esc(ld) : ''}`;
   }
@@ -454,7 +470,7 @@ function openCard(s, e, i, g) {
       <button class="btn small primary" data-act="noteSave" data-i="${i}">Save</button><button class="btn small" data-act="noteCancel">Cancel</button></span>`;
   else if (e.note && !s.imported) noteHtml = `<button class="notebtn has" data-act="noteEdit" data-i="${i}" title="Change the note">✎ ${esc(e.note)}</button>`;
   else noteHtml = `<button class="notebtn" data-act="noteEdit" data-i="${i}">✎ Add a note</button>`;
-  const extraLine = `<div class="addline">${lastReq ? `<button class="addset" data-act="addSet" data-i="${i}">+ Add another set${lastReq.t != null ? ` (target ${lastReq.t})` : ''}</button>` : ''}${noteHtml}</div>`;
+  const extraLine = `<div class="addline">${lastReq ? `<button class="addset" data-act="addSet" data-i="${i}">+ Add another set${lastReq.t != null ? ` (target ${isTime(e) ? durText(lastReq.t) : lastReq.t})` : ''}</button>` : ''}${noteHtml}</div>`;
   let foot = '';
   if (entryRequired(e).every(x => x.st)) {
     const eff = !g.between ? `<span class="muted">How did it feel?</span><span class="effort row">${EFFORTS.map(([k, l]) =>
@@ -465,7 +481,7 @@ function openCard(s, e, i, g) {
     const hc = lastHoldChange(s, e);
     const since = hc ? `Since ${shortDate(hc.date)}${hc.reason ? ' · why: ' + esc(hc.reason) : ''}. ` : '';
     const ro = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType))
-      : `<span class="muted" style="font-size:13.5px">${esc(loadText(e) || 'body weight')}</span>`;
+      : `<span class="muted" style="font-size:13.5px">${esc(loadText(e) || (isTime(e) ? 'time held' : 'body weight'))}</span>`;
     return `<div class="ex-open onhold" data-card="${i}">
     <div class="top"><div style="flex:1"><div class="name">${esc(e.name)}${photoTag(exById(e.exId))}</div>
       ${e.hint ? `<div class="hint">${esc(e.hint)}</div>` : ''}
@@ -489,13 +505,13 @@ function springsHtml(on, attrs, ro, kg) {
 }
 function setCard(s, e, i, st, k, lt) {
   const n = entryRequired(e).length;
-  const title = st.b ? 'Bonus set' : `Set ${k + 1}${st.t != null ? ' · target ' + st.t : ''}${st.x ? '<span class="xtag">extra</span>' : ''}`;
+  const title = st.b ? 'Bonus set' : `Set ${k + 1}${st.t != null ? ' · target ' + (isTime(e) ? durText(st.t) : st.t) : ''}${st.x ? '<span class="xtag">extra</span>' : ''}`;
   let lastSet = '';
   if (lt) {
     const prevSets = lt.entry.sets.filter(x => !!x.b === !!st.b);
     const idx = st.b ? 0 : e.sets.filter(x => !x.b).indexOf(st);
     const ps = prevSets[idx];
-    if (ps && ps.st) lastSet = `<div class="lastset">last time <b>${ps.st === 'done' ? esc(setText(ps, lt.entry.sides)) : ps.st === 'skip' ? 'skipped' : 'pain'}</b></div>`;
+    if (ps && ps.st) lastSet = `<div class="lastset">last time <b>${ps.st === 'done' ? esc(setText(ps, lt.entry.sides, isTime(lt.entry))) : ps.st === 'skip' ? 'skipped' : 'pain'}</b></div>`;
   }
   const eachSide = e.sides !== 'lr' && exPerSide(exById(e.exId)) ? '<span class="eachside">each side</span>' : '';
   const xBtn = st.x ? `<button class="xrm" data-act="removeSet" data-i="${i}" data-k="${k}" title="Remove this extra set">✕</button>` : '';
@@ -514,10 +530,11 @@ function setCard(s, e, i, st, k, lt) {
           `<button data-act="skipWhy" data-why="${r}">${l}</button>`).join('')}</div>`;
   } else {
     const box = (side, val) => {
-      const cls = st.st === 'done' || val != null ? valClass(val, st.t, s.easy) : '';
-      return `<div class="box">${e.sides === 'lr' ? `<span class="lr">${side === 'v' ? 'L' : 'R'}</span>` : ''}
-        <input class="${cls}" inputmode="numeric" data-in="${i}:${k}:${side}" value="${val ?? ''}" placeholder="${st.t ?? ''}" aria-label="Set ${k + 1} ${side}">
-        <span class="pm"><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="-1">−</button><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="1">+</button></span>${eachSide}</div>`;
+      const cls = st.st === 'done' || val != null ? valClass(val, st.t, s.easy, isTime(e)) : '';
+      const tm = isTime(e), step = tm ? 5 : 1, show = tm ? durIn(val) : val ?? '', ph = tm ? durIn(st.t) : st.t ?? '';
+      return `<div class="box ${tm ? 'tm' : ''}">${e.sides === 'lr' ? `<span class="lr">${side === 'v' ? 'L' : 'R'}</span>` : ''}
+        ${tm ? '<span class="tw">' : ''}<input class="${cls}" ${tm ? '' : 'inputmode="numeric" '}data-in="${i}:${k}:${side}" value="${show}" placeholder="${ph}" aria-label="Set ${k + 1} ${side}${tm ? ' time held' : ''}">${tm ? `<span class="unit">${durUnit(show || ph)}</span></span>` : ''}
+        <span class="pm"><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="${-step}">${tm ? '−5' : '−'}</button><button data-act="pm" data-i="${i}" data-k="${k}" data-side="${side}" data-d="${step}">${tm ? '+5' : '+'}</button></span>${eachSide}</div>`;
     };
     body = `<div class="boxes">${box('v', st.v)}${e.sides === 'lr' ? box('r', st.r) : ''}</div>
       <button class="done-btn ${st.st === 'done' ? 'on' : ''}" data-act="setDone" data-i="${i}" data-k="${k}">${st.st === 'done' ? '✓ Done' : st.b ? 'Tick if done' : 'Tick when done'}</button>
@@ -679,8 +696,8 @@ function finishWorkout() {
     if (!it) return '';
     const kg = e.measure === 'kg' && it.weight != null;
     return `<div class="sugg"><b>${esc(e.name)}</b> felt easy twice in a row.<div class="row" style="margin-top:8px">
-      <button class="btn small" data-act="applySugg" data-ex="${e.exId}" data-v="${v.id}" data-g="${g.id}" data-kind="r1">Set 1 target +1 (${it.targets[0] + 1})</button>
-      <button class="btn small" data-act="applySugg" data-ex="${e.exId}" data-v="${v.id}" data-g="${g.id}" data-kind="r2">+2 (${it.targets[0] + 2})</button>
+      <button class="btn small" data-act="applySugg" data-ex="${e.exId}" data-v="${v.id}" data-g="${g.id}" data-kind="r1">Set 1 target ${isTime(e) ? `+5 s (${durText(it.targets[0] + 5)})` : `+1 (${it.targets[0] + 1})`}</button>
+      <button class="btn small" data-act="applySugg" data-ex="${e.exId}" data-v="${v.id}" data-g="${g.id}" data-kind="r2">${isTime(e) ? `+10 s (${durText(it.targets[0] + 10)})` : `+2 (${it.targets[0] + 2})`}</button>
       ${kg ? `<button class="btn small" data-act="applySugg" data-ex="${e.exId}" data-v="${v.id}" data-g="${g.id}" data-kind="w">Next weight (${fmtNum(it.weight + 2.5)} kg)</button>` : ''}
       </div></div>`;
   }).join('');
@@ -688,8 +705,9 @@ function finishWorkout() {
   render();
   const reps = sessionReps(s);
   const prevS = liveSessions().filter(x => x.id !== s.id && x.groupId === s.groupId).sort(sessionSort).pop();
+  const held = sessionHeld(s), prevHeld = prevS ? sessionHeld(prevS) : 0;
   const totalBox = `<div class="sess-total" style="--gc:${g ? g.color : '#a371f7'}"><div class="lbl">TOTAL REPS THIS SESSION</div><div class="num">${reps}</div>
-    ${prevS ? `<div class="muted prev">last ${esc(prevS.groupName)} (${shortDate(prevS.date)}): ${sessionReps(prevS)}</div>` : ''}</div>`;
+    ${prevS ? `<div class="muted prev">last ${esc(prevS.groupName)} (${shortDate(prevS.date)}): ${sessionReps(prevS)}</div>` : ''}${held ? `<div class="heldline">⏱ plus <b>${durText(held)}</b> held${prevHeld ? ` <span class="muted">(last time ${durText(prevHeld)})</span>` : ''}</div>` : ''}</div>`;
   modal(`<h2>Well done</h2><p>${esc(s.groupName)} saved: ${c.done} of ${c.total} done${c.skipped ? `, ${c.skipped} skipped` : ''}.</p>${totalBox}
     ${sh ? `<h3 style="margin:14px 0 4px">Suggestions</h3><p class="muted" style="margin:0">Nothing changes unless you click.</p>${sh}` : ''}
     <div class="snote"><label for="sessNote">Note for this session <span class="muted">(optional, e.g. slept badly, back stiff)</span></label>
@@ -715,7 +733,9 @@ const DAY = 86400000;
 function exPerSide(ex) { return !!(ex && ex.perSide); }
 /* reps in one entry: L and R both count; a one-number "per side" exercise counts twice;
    old Excel entries of an L and R exercise have one number = each arm, so they count twice too */
-function entryReps(e, ex) {
+function entryReps(e, ex) { return isTime(e) ? { n: 0, L: 0, R: 0 } : entrySum(e, ex); }
+function entryHeld(e, ex) { return isTime(e) ? entrySum(e, ex).n : 0; }
+function entrySum(e, ex) {
   let n = 0, L = 0, R = 0;
   for (const s of e.sets) {
     if (s.st !== 'done' || s.v == null) continue;
@@ -745,6 +765,7 @@ function guessSprType(ex) {
   if (!ex.springType) delete ex.springType;
 }
 function entryWork(e, ex) {
+  if (isTime(e)) { const h = entrySum(e, ex); return { work: h.n, L: h.L, R: h.R, reps: 0 }; }   // seconds held
   const r = entryReps(e, ex);
   const k = e.measure === 'kg' && e.weight ? e.weight : e.measure === 'springs' ? springKg(e.springs, ex && ex.springType) || 1 : 1;
   return { work: r.n * k, L: r.L * k, R: r.R * k, reps: r.n };
@@ -755,6 +776,7 @@ function seriesFor(exId) {
   for (const s of liveSessions().sort(sessionSort)) {
     const e = s.entries.find(x => x.exId === exId && !x.replaced && !x.notToday && !x.hold);
     if (!e || !e.sets.some(x => x.st === 'done')) continue;
+    if (ex && isTime(e) !== isTime(ex)) continue;   // switched between reps and time: never mix the two on one graph
     const w = entryWork(e, ex);
     if (!w.work) continue;
     const lr = ex && ex.sides === 'lr' && e.sets.some(x => x.st === 'done' && x.r != null);
@@ -809,10 +831,12 @@ function chartSvg(ser, ex, showLR) {
   if (!ser.length) return `<div class="muted" style="padding:60px;text-align:center">No sessions with this exercise yet.</div>`;
   const t0 = Math.min(...ser.map(p => p.t)), t1 = Math.max(parseISO(isoDate()).getTime(), ...ser.map(p => p.t));
   const span = Math.max(t1 - t0, 14 * DAY);
-  const maxV = niceMax(Math.max(...ser.map(p => showLR && p.lr ? Math.max(p.work, p.L, p.R) : p.work)) * 1.08);
+  const time = isTime(ex), num = v => time ? durText(v) : fmtNum(Math.round(v));
+  const top = Math.max(...ser.map(p => showLR && p.lr ? Math.max(p.work, p.L, p.R) : p.work)) * 1.08;
+  const maxV = time ? [25, 50, 75, 100, 150, 300, 450, 600, 900, 1500, 3000].find(k => k >= top) || niceMax(top) : niceMax(top);
   const x = t => L + (t - t0) / span * (W - L - R), y = v => T + (1 - v / maxV) * (H - T - B);
   let s = `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">`;
-  for (let i = 0; i <= 5; i++) { const v = maxV * i / 5, yy = y(v); s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" class="grid"/><text x="${L - 8}" y="${yy + 4}" class="ax" text-anchor="end">${fmtNum(Math.round(v))}</text>`; }
+  for (let i = 0; i <= 5; i++) { const v = maxV * i / 5, yy = y(v); s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" class="grid"/><text x="${L - 8}" y="${yy + 4}" class="ax" text-anchor="end">${time ? mmss(Math.round(v)) : num(v)}</text>`; }
   const d0 = new Date(t0); let m = new Date(d0.getFullYear(), d0.getMonth() + 1, 1);
   if (d0.getDate() === 1) m = new Date(d0.getFullYear(), d0.getMonth(), 1);
   while (m.getTime() <= t1) { const xx = x(m.getTime()); s += `<text x="${xx}" y="${H - 10}" class="ax" text-anchor="middle">${MON[m.getMonth()]}</text>`; m = new Date(m.getFullYear(), m.getMonth() + 1, 1); }
@@ -838,14 +862,14 @@ function chartSvg(ser, ex, showLR) {
     const lr = ser.filter(p => p.lr);
     for (const [k, dash] of [['L', ''], ['R', '5 4']]) {
       if (lr.length > 1) s += `<path d="${lr.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p[k]).toFixed(1)}`).join('')}" fill="none" class="lrline" stroke-dasharray="${dash}"/>`;
-      for (const p of lr) s += `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p[k]).toFixed(1)}" r="3.5" class="lrdot ${k}"><title>${esc(fmtDate(p.date))} ${k === 'L' ? 'left' : 'right'}: ${fmtNum(Math.round(p[k]))}</title></circle>`;
+      for (const p of lr) s += `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p[k]).toFixed(1)}" r="3.5" class="lrdot ${k}"><title>${esc(fmtDate(p.date))} ${k === 'L' ? 'left' : 'right'}: ${num(p[k])}</title></circle>`;
       const lp = lr[lr.length - 1];
       if (lp) s += `<text x="${x(lp.t) + (x(lp.t) > W - 40 ? -14 : 7)}" y="${y(lp[k]) + (k === 'L' ? -7 : 15)}" class="ax lrlab">${k}</text>`;
     }
   }
   for (const p of ser) {
     const col = (groupById(p.groupId) || {}).color || '#888';
-    const tip = `${fmtDate(p.date, true)} · ${p.e.name}\n${loadText(p.e)}\nSets: ${p.e.sets.filter(z => z.st).map(z => setText(z, p.e.sides)).join(' / ')}\nTotal: ${fmtNum(Math.round(p.work))}${p.easy ? ' · Easy day' : ''}`;
+    const tip = `${fmtDate(p.date, true)} · ${p.e.name}\n${loadText(p.e)}\nSets: ${p.e.sets.filter(z => z.st).map(z => setText(z, p.e.sides, isTime(p.e))).join(' / ')}\nTotal: ${num(p.work)}${p.easy ? ' · Easy day' : ''}`;
     s += `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.work).toFixed(1)}" r="5.5" ${p.easy ? `fill="none" stroke="${col}" stroke-width="2" opacity=".65"` : `fill="${col}"`} class="pt" data-act="pOpenSession" data-id="${p.sid}"><title>${esc(tip)}</title></circle>`;
   }
   return s + '</svg>';
@@ -929,7 +953,7 @@ function renderProgress() {
   const row = (ex, maintain, it) => {
     const ser = seriesFor(ex.id), vd = verdict(ser, maintain, planWork(ex, it));
     const last = ser[ser.length - 1];
-    const sub = last ? loadText(last.e) || 'body weight' : '';
+    const sub = last ? loadText(last.e) || (isTime(ex) ? 'time held' : 'body weight') : '';
     return `<button class="prow ${ui.pEx === ex.id ? 'on' : ''}" data-act="pEx" data-ex="${ex.id}"><span><span class="pn">${esc(ex.name)}</span><span class="ps">${esc(sub)}${ui.pEx === ex.id && vd.ch != null ? ' · 4 wk vs 4 wk before' : ''}</span></span><span class="vd vd-${vd.k}">${vd.txt}</span></button>`;
   };
   let list = foldTools('progress') + sections.map(sec => hd('progress', sec.g.id, sec.g.color, sec.g.name + (sec.g.between ? ' · maintain' : ''), sec.items.length, false)
@@ -939,16 +963,16 @@ function renderProgress() {
   const sec = sections.find(x => x.items.some(i => i.ex.id === ex.id));
   const inBetween = !!(sec && sec.g.between), selIt = sec && sec.items.find(i => i.ex.id === ex.id).it;
   const ser = seriesFor(ex.id), vd = verdict(ser, inBetween, planWork(ex, selIt));
-  const unit = ex.measure === 'kg' ? 'reps x kg' : ex.measure === 'springs' ? (ex.springType ? 'reps x spring kg (pull at full stretch), with spring changes marked' : 'reps, with spring changes marked') : 'reps';
+  const unit = isTime(ex) ? 'minutes:seconds' : ex.measure === 'kg' ? 'reps x kg' : ex.measure === 'springs' ? (ex.springType ? 'reps x spring kg (pull at full stretch), with spring changes marked' : 'reps, with spring changes marked') : 'reps';
   const gids = [...new Set(ser.map(p => p.groupId))];
   const legend = gids.map(gid => { const g = groupById(gid) || { color: '#888', name: gid }; return `<span><i class="lg-dot" style="background:${g.color}"></i>${esc(g.name)} day</span><span><i class="lg-line" style="background:${g.color}"></i>trend</span>`; }).join('')
-    + `<span><i class="lg-dot hollow"></i>easy day</span><span><i class="lg-mk"></i>weight / spring change</span>`;
+    + `<span><i class="lg-dot hollow"></i>easy day</span><span><i class="lg-mk ${isTime(ex) ? 'tg' : ''}"></i>${isTime(ex) ? 'target change' : 'weight / spring change'}</span>`;
   const hasLR = ser.some(p => p.lr);
   const vchip = vd.ch != null ? `<span class="vd vd-${vd.k} vchipbig">${vd.txt}${vd.k !== 'hold' && vd.k !== 'steady' ? ', last 4 weeks' : ''}</span>` : `<span class="vd vd-none vchipbig">${vd.txt}</span>`;
   return `<div class="page wide"><div class="prog">
     <div class="card plist">${list}</div>
     <div class="pright">
-      <div class="card"><div class="row"><b style="font-size:17px">${esc(ex.name)}</b><span class="muted" style="font-size:13px">total work per session (${unit}${exPerSide(ex) ? ', both sides' : ex.sides === 'lr' ? ', L + R' : ''})</span>${vchip}<span class="spacer"></span>
+      <div class="card"><div class="row"><b style="font-size:17px">${esc(ex.name)}</b><span class="muted" style="font-size:13px">${isTime(ex) ? 'time held per session' : 'total work per session'} (${unit}${exPerSide(ex) ? ', both sides' : ex.sides === 'lr' ? ', L + R' : ''})</span>${vchip}<span class="spacer"></span>
         ${hasLR ? `<label class="check" style="margin:0;font-size:13.5px"><input type="checkbox" data-act="pLR" ${ui.pLR ? 'checked' : ''}> Show L and R</label>` : ''}</div>
         ${chartSvg(ser, ex, ui.pLR && hasLR)}
         <div class="legend">${legend}${ui.pLR && hasLR ? '<span><i class="lg-dot lrd"></i>left (L) and <i class="lg-dot hollow"></i>right (R), each side on its own</span>' : ''}</div>
@@ -1148,11 +1172,12 @@ function renderHistoryDetail() {
         return `<span class="vchip ${x.st === 'pain' ? 'v-red' : 'v-soft'}">${x.st === 'skip' ? 'Skipped' : 'Pain'}${why ? ' · ' + why : ''}</span>`;
       }
       if (x.v == null) return `<span class="vchip v-soft">–</span>`;
-      const lab = (x.b ? '<small>bonus</small>' : x.t != null ? `<small>/${x.t}</small>` : '') + (x.x ? ' <small class="xsmall">extra</small>' : '');
-      if (e.sides === 'lr' && x.r != null) return `<span class="vchip"><small>L</small><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> <small>R</small><span class="${valClass(x.r, x.t, s.easy)}">${fmtNum(x.r)}</span> ${lab}</span>`;
-      return `<span class="vchip"><span class="${valClass(x.v, x.t, s.easy)}">${fmtNum(x.v)}</span> ${lab}</span>`;
+      const nv = isTime(e) ? durText : fmtNum;
+      const lab = (x.b ? '<small>bonus</small>' : x.t != null ? `<small>/${isTime(e) ? durText(x.t) : x.t}</small>` : '') + (x.x ? ' <small class="xsmall">extra</small>' : '');
+      if (e.sides === 'lr' && x.r != null) return `<span class="vchip"><small>L</small><span class="${valClass(x.v, x.t, s.easy, isTime(e))}">${nv(x.v)}</span> <small>R</small><span class="${valClass(x.r, x.t, s.easy, isTime(e))}">${nv(x.r)}</span> ${lab}</span>`;
+      return `<span class="vchip"><span class="${valClass(x.v, x.t, s.easy, isTime(e))}">${nv(x.v)}</span> ${lab}</span>`;
     }).join('');
-    const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType)) : `<span class="muted">${esc(loadText(e))}</span>`;
+    const load = e.measure === 'springs' ? springsHtml(e.springs || [], '', true, springKg(e.springs, (exById(e.exId) || {}).springType)) : `<span class="muted">${esc(isTime(e) ? 'time held' : loadText(e))}</span>`;
     const eff = e.effort ? `<span class="tag">${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1]}</span>` : '';
     const tr = e.tried ? `<span class="tag try">${e.madeActive ? 'tried while on hold, made active' : 'tried while on hold'}</span>` : '';
     return `<div class="entry"><div class="row"><b>${esc(e.name)}</b>${tr}${eff}<span class="spacer"></span>${load}</div>
@@ -1212,15 +1237,15 @@ function editPanel(g, v) {
     <div class="field"><label>Photo (a reminder, shown when you tap the Photo tag)</label><div class="row">
       ${ex.photo ? `<button class="btn small" data-act="photoShow" data-ex="${ex.id}">📷 View</button><button class="btn small" data-act="photoPick" data-ex="${ex.id}">Change photo</button><button class="btn small" data-act="photoRemove" data-ex="${ex.id}">Remove</button>`
         : `<button class="btn small" data-act="photoPick" data-ex="${ex.id}">+ Add photo</button>`}</div></div>
-    <div class="field"><label>Measured in</label><div class="seg">${[['kg', 'kg'], ['springs', 'Springs'], ['bw', 'Body weight']].map(([k, l]) =>
+    <div class="field"><label>Measured in</label><div class="seg meas">${[['kg', 'kg'], ['springs', 'Springs'], ['bw', 'Body weight'], ['time', 'Time']].map(([k, l]) =>
       `<button class="${d.measure === k ? 'on' : ''}" data-act="dMeasure" data-k="${k}">${l}</button>`).join('')}</div></div>
     ${load}
     <div class="field"><label>Numbers per set</label><div class="seg">${[['lr', 'L and R'], ['one', 'One number']].map(([k, l]) =>
       `<button class="${d.sides === k ? 'on' : ''}" data-act="dSides" data-k="${k}">${l}</button>`).join('')}</div></div>
-    <div class="field"><label>Sets and target per set</label><div class="targets">${d.targets.map((t, k) =>
-      `<span class="t"><input data-dt="${k}" value="${t}" inputmode="numeric"><button data-act="dDelSet" data-k="${k}" title="Remove set">×</button></span>`).join('')}
+    <div class="field"><label>${isTime(d) ? 'Sets and target time per set (type 45 or 1:15)' : 'Sets and target per set'}</label><div class="targets">${d.targets.map((t, k) =>
+      `<span class="t"><input data-dt="${k}" value="${isTime(d) ? durIn(t) : t}" ${isTime(d) ? '' : 'inputmode="numeric"'}>${isTime(d) ? `<span class="tu">${durUnit(durIn(t))}</span>` : ''}<button data-act="dDelSet" data-k="${k}" title="Remove set">×</button></span>`).join('')}
       <button class="btn small" data-act="dAddSet">+ set</button></div></div>
-    ${d.sides === 'one' ? `<label class="check"><input type="checkbox" data-dc="perSide" ${d.perSide ? 'checked' : ''}> The number is per side (counts twice in totals)</label>` : ''}
+    ${d.sides === 'one' ? `<label class="check"><input type="checkbox" data-dc="perSide" ${d.perSide ? 'checked' : ''}> ${isTime(d) ? 'The time is per side' : 'The number is per side'} (counts twice in totals)</label>` : ''}
     <label class="check"><input type="checkbox" data-dc="bonus" ${d.bonus ? 'checked' : ''}> Bonus set at the end (empty unless filled, never a miss)</label>
     <label class="check"><input type="checkbox" data-dc="optional" ${d.optional ? 'checked' : ''}> Optional (shows a "Not today" button)</label>
     ${shared.length ? `<p class="muted" style="font-size:13px">Also in: ${esc(shared.join(', '))}. Name, hint and history are shared. Weight and targets are separate.</p>` : ''}
@@ -1233,11 +1258,14 @@ function editPanel(g, v) {
 function saveDraft(g, v) {
   const d = ui.exDraft; const it = v.items.find(x => x.exId === d.exId); const ex = exById(d.exId);
   const tg = d.targets.map(Number).filter(n => n > 0);
-  if (!tg.length) { toast('Add at least one set with a target'); return; }
+  if (!tg.length) { toast(isTime(d) ? 'Add at least one set with a target time, e.g. 30 or 1:15' : 'Add at least one set with a target'); return; }
   if (d.measure === 'springs' && !d.springType) { toast('Choose the spring type: Legs, Arms or Leg split'); return; }
   const base = { groupId: g.id, variationId: v.id, exId: ex.id, name: d.name };
   if (d.measure === 'springs' && d.springType !== ex.springType) logChange(Object.assign({ what: 'spring type', from: ex.springType || '', to: d.springType }, base));
-  if (JSON.stringify(tg) !== JSON.stringify(it.targets)) logChange(Object.assign({ what: 'targets', from: it.targets.join('-'), to: tg.join('-') }, base));
+  const wasT = isTime(ex), nowT = isTime(d), flip = wasT !== nowT;
+  const used = db.sessions.some(x => !x.deleted && x.entries.some(y => y.exId === ex.id));   // setting up a new exercise is not a change
+  if (flip ? used : JSON.stringify(tg) !== JSON.stringify(it.targets)) logChange(Object.assign({ what: 'targets', from: tgText(it.targets, wasT) + (flip && !wasT ? ' reps' : ''), to: tgText(tg, nowT) + (flip && !nowT ? ' reps' : '') }, base));
+  const elsewhere = flip && db.groups.some(gg => gg.variations.some(vv => vv.items.some(x => x !== it && x.exId === ex.id)));
   const w = d.weight === '' || d.weight == null ? null : Number(d.weight);
   if (d.measure === 'kg' && w !== it.weight) logChange(Object.assign({ what: 'weight', from: fmtNum(it.weight), to: fmtNum(w) }, base));
   const sp = d.springs.slice().sort();
@@ -1248,7 +1276,7 @@ function saveDraft(g, v) {
   if (d.measure === 'springs') ex.springType = d.springType; else delete ex.springType;
   g.updated = nowISO(); v.updated = nowISO();
   ui.exDraft = null;
-  save(); render(); toast('Saved');
+  save(); render(); toast(elsewhere ? 'Saved. This exercise is also in another list: check its targets there, they are now ' + (nowT ? 'seconds' : 'reps') : 'Saved');
 }
 
 /* ================= Settings ================= */
@@ -1661,9 +1689,9 @@ function healthMarkdown() {
   L.push('- **Goal:** putting on weight and muscle, so more total work over time is the aim. Please also look for injury, pain or overuse patterns.');
   L.push(`- **Groups:** ${gs.map(g => `${g.name}${g.between ? ' (core work done between the other days; aim is to maintain, not increase)' : ''}`).join('; ')}. Each group has its own exercise list.`);
   const st = springTable();
-  L.push(`- **Units:** kg = dumbbell or kettlebell weight. Springs = which of the four AeroPilates springs were on (1 and 4 blue, 2 and 3 yellow). Spring kg = the pull of those springs measured with a scale at full stretch on ${fmtD(st.date)} (blue/yellow: ${SPR_TYPES.map(([k, l]) => `${l} ${st[k][0]}/${st[k][1]} kg`).join(', ')}). It is an index for comparing sessions, not true lifted weight. Body weight exercises have no load.`);
+  L.push(`- **Units:** kg = dumbbell or kettlebell weight. Springs = which of the four AeroPilates springs were on (1 and 4 blue, 2 and 3 yellow). Spring kg = the pull of those springs measured with a scale at full stretch on ${fmtD(st.date)} (blue/yellow: ${SPR_TYPES.map(([k, l]) => `${l} ${st[k][0]}/${st[k][1]} kg`).join(', ')}). It is an index for comparing sessions, not true lifted weight. Body weight exercises have no load. Timed exercises (for example Plank) are measured by how long each set was held, in seconds ("45 s") or minutes:seconds ("1:15").`);
   L.push('- **Reps:** arm exercises are recorded per arm as L and R. Exercises marked "per side" record one number that was done on EACH side. All totals below count both sides.');
-  L.push('- **Total work** = reps × kg for weighted exercises, reps × spring kg for Pilates spring exercises, and reps only for body weight exercises.');
+  L.push('- **Total work** = reps × kg for weighted exercises, reps × spring kg for Pilates spring exercises, and reps only for body weight exercises. Timed exercises are kept apart: their seconds are never added to reps or total work, and in the per-exercise table their "work" is the time held per session.');
   L.push('- **Set results:** "15/15" = done 15, target 15. P = stopped because of pain, S = skipped, with the reason given. "extra" = a set added on the day beyond the plan; "bonus" = an optional extra set.');
   L.push('- **Tried while on hold:** an exercise that is on hold in the plan but John chose to do on the day (felt good). Recorded and counted like any other; it stays on hold in the plan unless the line says it was made active again (also in the Changes list). Column tried_on_hold = yes in the sets CSV.');
   L.push('- **Easy day** = a lighter day chosen at the start; shortfalls are not misses. **Readiness** = how ready John felt, 1 (flat) to 5 (great).');
@@ -1681,7 +1709,8 @@ function healthMarkdown() {
   const inWin = (s, a, b) => { const t = parseISO(s.date).getTime(); return t > now - a * DAY && t <= now - b * DAY; };
   const A = appS.filter(s => inWin(s, 28, -1)), B = appS.filter(s => inWin(s, 56, 28));
   const reps = ss => ss.reduce((n, s) => n + sessionReps(s), 0);
-  const work = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + (e.replaced ? 0 : entryWork(e, exById(e.exId)).work), 0), 0);
+  const work = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + (e.replaced || isTime(e) ? 0 : entryWork(e, exById(e.exId)).work), 0), 0);
+  const heldS = ss => ss.reduce((n, s) => n + sessionHeld(s), 0);
   const painSets = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + e.sets.filter(x => x.st === 'pain').length, 0), 0);
   const skipSets = ss => ss.reduce((n, s) => n + s.entries.reduce((m, e) => m + e.sets.filter(x => x.st === 'skip').length, 0), 0);
   L.push('## Headline: last 4 weeks compared with the 4 weeks before (app sessions only)', '');
@@ -1697,6 +1726,7 @@ function healthMarkdown() {
     L.push(`| **${md(hN)} (aim: hold steady)** total reps | ${reps(hold(A))} | ${reps(hold(B))} | ${pct(reps(hold(A)), reps(hold(B)))} |`);
     L.push(`| **${md(hN)} (aim: hold steady)** total work | ${Math.round(work(hold(A)))} | ${Math.round(work(hold(B)))} | ${pct(work(hold(A)), work(hold(B)))} |`);
   }
+  if (heldS(all)) L.push(`| Time held (timed exercises, all groups) | ${durText(heldS(A))} | ${durText(heldS(B))} | ${pct(heldS(A), heldS(B))} |`);
   L.push(`| Easy days | ${A.filter(s => s.easy).length} | ${B.filter(s => s.easy).length} | |`);
   L.push(`| Days off (recorded, incl. away) | ${offDays.filter(o => inWin(o, 28, -1)).length} | ${offDays.filter(o => inWin(o, 56, 28)).length} | |`);
   const rd = ss => { const v = ss.filter(s => s.readiness).map(s => s.readiness); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length) : '–'; };
@@ -1717,9 +1747,9 @@ function healthMarkdown() {
     const ser = seriesFor(ex.id);
     if (!ser.length) return;
     const f = ser[0], l = ser[ser.length - 1];
-    const load = e => e.measure === 'kg' ? (e.weight != null ? fmtNum(e.weight) + ' kg' : '?') : e.measure === 'springs' ? sprText(e) : 'body weight';
-    const sets = p => p.e.sets.filter(x => x.st === 'done').map(x => setText(x, p.e.sides)).join(' / ');
-    const byM = recentMonths.map(k => { const v = ser.filter(p => monthKey(p.date) === k && !p.easy).map(p => p.work); return v.length ? fmtNum(round(med(v))) : '–'; }).join(', ');
+    const load = e => e.measure === 'kg' ? (e.weight != null ? fmtNum(e.weight) + ' kg' : '?') : e.measure === 'springs' ? sprText(e) : isTime(e) ? 'timed hold' : 'body weight';
+    const sets = p => p.e.sets.filter(x => x.st === 'done').map(x => setText(x, p.e.sides, isTime(p.e))).join(' / ');
+    const byM = recentMonths.map(k => { const v = ser.filter(p => monthKey(p.date) === k && !p.easy).map(p => p.work); return v.length ? (isTime(ex) ? durText(med(v)) : fmtNum(round(med(v)))) : '–'; }).join(', ');
     const planWork = it && g && g.between ? it.targets.reduce((a, b) => a + b, 0) * (ex.sides === 'lr' || exPerSide(ex) ? 2 : 1) * (ex.measure === 'kg' && it.weight ? it.weight : 1) : 0;
     const v = verdict(ser, g && g.between, planWork);
     L.push(`| ${md(ex.name)}${ex.status !== 'active' ? ` (${ex.status === 'retired' ? 'retired' : 'on hold'})` : ''} | ${md(g ? g.name : 'other')} | ${shortDate(f.date)} ${f.date.slice(0, 4)}: ${md(sets(f))} | ${shortDate(l.date)}: ${md(sets(l))} | ${md(load(f.e))} → ${md(load(l.e))} | ${byM} | ${md(v.txt.replace(/[↗↘→✓]\s?/g, ''))}${v.ch != null ? ` (${pct(1 + v.ch, 1)})` : ''}${v.nA != null ? `, n = ${v.nA} vs ${v.nB}` : ''} |`);
@@ -1816,7 +1846,7 @@ function healthMarkdown() {
   // ---- full log
   const logSession = s => {
     const c = sessionCounts(s);
-    L.push(`### ${fmtD(s.date)} · ${md(s.groupName)}${s.imported ? '' : ` (${md(s.variationName)})`} · ${s.imported ? 'from Excel' : 'app'}${s.readiness ? ` · readiness ${s.readiness}/5` : ''}${s.easy ? ' · Easy day' : ''} · ${c.done} of ${c.total} done · ${sessionReps(s)} reps`);
+    L.push(`### ${fmtD(s.date)} · ${md(s.groupName)}${s.imported ? '' : ` (${md(s.variationName)})`} · ${s.imported ? 'from Excel' : 'app'}${s.readiness ? ` · readiness ${s.readiness}/5` : ''}${s.easy ? ' · Easy day' : ''} · ${c.done} of ${c.total} done · ${sessionReps(s)} reps${sessionHeld(s) ? ` · ${durText(sessionHeld(s))} held` : ''}`);
     if (s.note) L.push(`- **Session note:** ${md(s.note)}`);
     for (const e of s.entries) {
       const ex = exById(e.exId);
@@ -1829,8 +1859,8 @@ function healthMarkdown() {
       else body = e.sets.filter(x => x.st || !x.b).map(x => {
         if (x.st === 'pain' || x.st === 'skip') { const w = (REASONS.find(r => r[0] === x.why) || [0, ''])[1]; return `${x.st === 'pain' ? 'P' : 'S'}${w ? ' (' + w.toLowerCase() + ')' : ''}`; }
         if (x.v == null) return '–';
-        const val = e.sides === 'lr' && x.r != null && x.r !== x.v ? `L${fmtNum(x.v)} R${fmtNum(x.r)}` : fmtNum(x.v);
-        return val + (x.t != null && !x.b ? '/' + x.t : '') + (x.b ? ' bonus' : '') + (x.x ? ' extra' : '');
+        const val = setText({ v: x.v, r: x.r }, e.sides, isTime(e));
+        return val + (x.t != null && !x.b ? '/' + (isTime(e) ? durText(x.t) : x.t) : '') + (x.b ? ' bonus' : '') + (x.x ? ' extra' : '');
       }).join(', ') + (e.sides !== 'lr' && exPerSide(ex) ? ' (each side)' : '');
       const eff = e.effort ? ` · felt ${(EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1].toLowerCase()}` : '';
       const tried = e.tried ? ` (tried while on hold${e.madeActive ? ', then made active again' : ''})` : '';
@@ -1855,7 +1885,7 @@ function csvText(rows) {
 }
 const hhmm = ms => { if (!ms) return ''; const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 function healthCsvSets() {
-  const head = ['date', 'session_id', 'source', 'group', 'exercise', 'set', 'side', 'load_kg', 'springs', 'resistance_profile', 'resistance_kg', 'reps_done', 'reps_target', 'rir', 'status', 'reason', 'note', 'set_type', 'tried_on_hold'];
+  const head = ['date', 'session_id', 'source', 'group', 'exercise', 'set', 'side', 'load_kg', 'springs', 'resistance_profile', 'resistance_kg', 'reps_done', 'reps_target', 'rir', 'status', 'reason', 'note', 'set_type', 'tried_on_hold', 'seconds_held', 'seconds_target'];
   const rows = [head];
   for (const s of liveSessions().sort(sessionSort)) {
     const src = s.imported ? 'excel' : 'app';
@@ -1865,7 +1895,7 @@ function healthCsvSets() {
       const load = e.measure === 'kg' ? (e.weight ?? '') : '', spr = e.measure === 'springs' ? (e.springs || []).join(' ') : '';
       const sprType = e.measure === 'springs' && ex && ex.springType ? (SPR_TYPES.find(x => x[0] === ex.springType) || [0, ''])[1] : '';
       const sprKg = e.measure === 'springs' ? springKg(e.springs, ex && ex.springType) ?? '' : '';
-      const whole = st => rows.push([...base, '', '', load, spr, sprType, sprKg, '', '', '', st, '', e.note || '', '', '']);
+      const whole = st => rows.push([...base, '', '', load, spr, sprType, sprKg, '', '', '', st, '', e.note || '', '', '', '', '']);
       if (e.hold) { whole('on_hold'); continue; }
       if (e.replaced) { whole('substituted'); continue; }
       if (e.notToday) { whole('not_today'); continue; }
@@ -1876,7 +1906,8 @@ function healthCsvSets() {
         const status = x.st === 'done' ? 'done' : x.st === 'pain' ? 'pain' : x.st === 'skip' ? 'skipped' : 'not_done';
         const reason = x.why ? (REASONS.find(r => r[0] === x.why) || [0, x.why])[1].toLowerCase() : '';
         const type = x.b ? 'bonus' : x.x ? 'extra' : 'normal';
-        const row = (side, v) => { rows.push([...base, n, side, load, spr, sprType, sprKg, status === 'done' ? v ?? '' : '', x.b ? '' : x.t ?? '', '', status, reason, noteOnce ? '' : e.note || '', type, e.tried ? 'yes' : '']); noteOnce = true; };
+        const tm = isTime(e), got = v => status === 'done' ? v ?? '' : '', goal = x.b ? '' : x.t ?? '';
+        const row = (side, v) => { rows.push([...base, n, side, load, spr, sprType, sprKg, tm ? '' : got(v), tm ? '' : goal, '', status, reason, noteOnce ? '' : e.note || '', type, e.tried ? 'yes' : '', tm ? got(v) : '', tm ? goal : '']); noteOnce = true; };
         if (e.sides === 'lr' && (x.r != null || x.st !== 'done')) { row('L', x.v); row('R', x.r); }
         else if (e.sides === 'lr') row('each arm', x.v);       // old Excel: one number = each arm
         else if (exPerSide(ex)) row('each side', x.v);
@@ -1887,15 +1918,15 @@ function healthCsvSets() {
   return csvText(rows);
 }
 function healthCsvSessions() {
-  const head = ['date', 'session_id', 'source', 'start_time', 'readiness', 'easy_day', 'pain_L_elbow', 'pain_R_elbow', 'pain_L_wrist', 'pain_R_wrist', 'pain_low_back', 'pain_neck', 'dizzy', 'session_note', 'group', 'variation', 'total_reps', 'day_type', 'day_off_reason', 'day_off_workout'];
+  const head = ['date', 'session_id', 'source', 'start_time', 'readiness', 'easy_day', 'pain_L_elbow', 'pain_R_elbow', 'pain_L_wrist', 'pain_R_wrist', 'pain_low_back', 'pain_neck', 'dizzy', 'session_note', 'group', 'variation', 'total_reps', 'day_type', 'day_off_reason', 'day_off_workout', 'seconds_held'];
   const rows = [];
   for (const s of liveSessions().sort(sessionSort))
-    rows.push([s.date, s.id, s.imported ? 'excel' : 'app', s.imported ? '' : hhmm(s.startedAt), s.readiness ?? '', s.easy ? 'yes' : 'no', '', '', '', '', '', '', '', s.note || '', s.groupName, s.variationName, sessionReps(s), 'workout', '', '']);
+    rows.push([s.date, s.id, s.imported ? 'excel' : 'app', s.imported ? '' : hhmm(s.startedAt), s.readiness ?? '', s.easy ? 'yes' : 'no', '', '', '', '', '', '', '', s.note || '', s.groupName, s.variationName, sessionReps(s), 'workout', '', '', sessionHeld(s) || '']);
   // days off: one row per day (an away period gives one row for each day), linked by session_id = the day-off id
   for (const d of liveDaysOff()) {
     const g = groupById(d.groupId);
     for (let x = d.from; x <= d.to; x = addDays(x, 1))
-      rows.push([x, d.id, 'app', '', '', '', '', '', '', '', '', '', '', d.note || '', d.kind === 'day' && g ? g.name : '', '', '', d.kind === 'away' ? 'away' : 'day_off', doReason(d).toLowerCase(), d.kind === 'away' ? 'order waited' : d.choice === 'skip' ? 'skipped' : 'moved']);
+      rows.push([x, d.id, 'app', '', '', '', '', '', '', '', '', '', '', d.note || '', d.kind === 'day' && g ? g.name : '', '', '', d.kind === 'away' ? 'away' : 'day_off', doReason(d).toLowerCase(), d.kind === 'away' ? 'order waited' : d.choice === 'skip' ? 'skipped' : 'moved', '']);
   }
   rows.sort((a, b) => a[0] === b[0] ? 0 : a[0] < b[0] ? -1 : 1);
   return csvText([head].concat(rows));
@@ -1973,13 +2004,13 @@ function exportXlsx() {
   for (const s of liveSessions().sort(sessionSort)) {
     for (const e of s.entries) {
       const r = [s.date, s.groupName, s.variationName, s.readiness ?? '', s.easy ? 'yes' : '', e.name,
-        e.measure === 'kg' ? (e.weightText || e.weight) : e.measure === 'bw' ? 'BW' : '', e.measure === 'springs' ? (e.springs || []).join(' ') : '',
-        e.sets.filter(x => !x.b).map(x => x.t ?? '').join('-')];
+        e.measure === 'kg' ? (e.weightText || e.weight) : e.measure === 'bw' ? 'BW' : isTime(e) ? 'time held' : '', e.measure === 'springs' ? (e.springs || []).join(' ') : '',
+        e.sets.filter(x => !x.b).map(x => isTime(e) && x.t != null ? durText(x.t) : x.t ?? '').join(isTime(e) ? ' / ' : '-')];
       for (let i = 0; i < max; i++) {
         const x = e.sets[i];
         if (!x) { r.push(''); continue; }
-        const t = setText(x, e.sides);
-        r.push(t === '-' ? '' : /^\d+(\.\d+)?$/.test(t) ? Number(t) : (e.sides === 'lr' && x.r != null && x.st === 'done' ? `L${fmtNum(x.v)} R${fmtNum(x.r)}` : t));
+        const t = setText(x, e.sides, isTime(e));
+        r.push(t === '-' ? '' : /^\d+(\.\d+)?$/.test(t) ? Number(t) : (!isTime(e) && e.sides === 'lr' && x.r != null && x.st === 'done' ? `L${fmtNum(x.v)} R${fmtNum(x.r)}` : t));
       }
       r.push([...new Set(e.sets.map(x => x.why).filter(Boolean))].join(', '), (EFFORTS.find(x => x[0] === e.effort) || [0, ''])[1],
         e.hold ? 'on hold' : e.notToday ? 'not today' : e.replaced ? 'did Pilates instead' : e.tried ? 'tried while on hold' : '', e.note || '');
@@ -2148,7 +2179,7 @@ const A = {
     const g = groupById(b.dataset.g), v = g.variations.find(x => x.id === b.dataset.v), it = v.items.find(x => x.exId === b.dataset.ex), ex = exById(it.exId);
     const base = { groupId: g.id, variationId: v.id, exId: ex.id, name: ex.name };
     if (b.dataset.kind === 'w') { logChange(Object.assign({ what: 'weight', from: fmtNum(it.weight), to: fmtNum(it.weight + 2.5) }, base)); it.weight += 2.5; }
-    else { const add = b.dataset.kind === 'r1' ? 1 : 2; const old = it.targets.join('-'); it.targets[0] += add; logChange(Object.assign({ what: 'targets', from: old, to: it.targets.join('-') }, base)); }
+    else { const tm = isTime(ex), add = (b.dataset.kind === 'r1' ? 1 : 2) * (tm ? 5 : 1); const old = tgText(it.targets, tm); it.targets[0] += add; logChange(Object.assign({ what: 'targets', from: old, to: tgText(it.targets, tm) }, base)); }
     g.updated = nowISO(); save();
     b.parentElement.innerHTML = '<span class="v-on">✓ Changed for next time</span>';
   },
@@ -2200,7 +2231,15 @@ const A = {
   exGroup(b) { ui.exGroup = b.dataset.g; ui.exVar = null; ui.exSel = null; ui.exDraft = null; render(); },
   exVar(b) { ui.exVar = b.dataset.v; ui.exSel = null; ui.exDraft = null; render(); },
   exSel(b, ev) { if (ev.target.closest('.grip')) return; ui.exSel = b.dataset.ex; ui.exDraft = null; render(); },
-  dMeasure(b) { readDraftInputs(); ui.exDraft.measure = b.dataset.k; render(); },
+  dMeasure(b) {
+    readDraftInputs();
+    const d = ui.exDraft, was = isTime(d); d.measure = b.dataset.k;
+    if (was !== isTime(d)) {        // reps are not seconds: keep each set of targets, start new ones at 30 s or 10
+      const other = d.otherTargets; d.otherTargets = d.targets;
+      d.targets = other || d.targets.map(() => isTime(d) ? 30 : 10);
+    }
+    render();
+  },
   dSprType(b) { readDraftInputs(); ui.exDraft.springType = b.dataset.k; render(); },
   sprSave() {
     const old = springTable(), t = { date: isoDate() };
@@ -2216,7 +2255,7 @@ const A = {
   },
   dSides(b) { readDraftInputs(); ui.exDraft.sides = b.dataset.k; render(); },
   dSpring(b) { readDraftInputs(); const d = ui.exDraft, n = Number(b.dataset.n); d.springs = d.springs.includes(n) ? d.springs.filter(x => x !== n) : [...d.springs, n].sort(); render(); },
-  dAddSet() { readDraftInputs(); const t = ui.exDraft.targets; t.push(t.length ? t[t.length - 1] : 10); render(); },
+  dAddSet() { readDraftInputs(); const t = ui.exDraft.targets; t.push(t.length ? t[t.length - 1] : isTime(ui.exDraft) ? 30 : 10); render(); },
   dDelSet(b) { readDraftInputs(); ui.exDraft.targets.splice(Number(b.dataset.k), 1); render(); },
   dClose() { ui.exSel = null; ui.exDraft = null; render(); },
   dSave() { readDraftInputs(); const [g, v] = gv(); saveDraft(g, v); },
@@ -2318,7 +2357,7 @@ function rememberItem(s, e, what, from, to, fn) {
 function readDraftInputs() {
   const d = ui.exDraft; if (!d) return;
   document.querySelectorAll('[data-d]').forEach(i => { d[i.dataset.d] = i.value; });
-  document.querySelectorAll('[data-dt]').forEach(i => { d.targets[Number(i.dataset.dt)] = i.value === '' ? '' : Number(i.value); });
+  document.querySelectorAll('[data-dt]').forEach(i => { d.targets[Number(i.dataset.dt)] = isTime(d) ? parseDur(i.value) ?? '' : i.value === '' ? '' : Number(i.value); });
   document.querySelectorAll('[data-dc]').forEach(i => { d[i.dataset.dc] = i.checked; });
 }
 function groupDialog(g) {
@@ -2360,13 +2399,20 @@ document.addEventListener('input', ev => {
   if (t.dataset.in) {
     const [i, k, side] = t.dataset.in.split(':');
     const s = W(), e = s.entries[i], st = e.sets[k];
-    const n = t.value.trim() === '' ? null : Number(t.value.replace(',', '.'));
+    const n = isTime(e) ? parseDur(t.value) : t.value.trim() === '' ? null : Number(t.value.replace(',', '.'));
     st[side] = Number.isFinite(n) ? n : null;
-    t.className = st[side] != null ? valClass(st[side], st.t, s.easy) : '';
+    t.className = st[side] != null ? valClass(st[side], st.t, s.easy, isTime(e)) : '';
+    if (isTime(e)) t.nextElementSibling.textContent = durUnit(t.value || t.placeholder);
     touch(s);
   } else if (t.id === 'vol') { db.settings.volume = Number(t.value); save(); }
 });
 document.addEventListener('change', ev => {
+  const bx = ev.target;
+  if (bx.dataset && bx.dataset.in && bx.closest('.box.tm')) {      // tidy what was typed: 75 becomes 1:15
+    const n = parseDur(bx.value);
+    if (n == null && bx.value.trim()) toast('Type the time as seconds (45) or minutes and seconds (1:15)');
+    bx.value = durIn(n); bx.nextElementSibling.textContent = durUnit(bx.value || bx.placeholder);
+  }
   if (ev.target.id === 'vol') softBeep();
   const k = ev.target.dataset && ev.target.dataset.dof;
   if (k && ui.dOff && ev.target.type === 'date' || k === 'groupId') {

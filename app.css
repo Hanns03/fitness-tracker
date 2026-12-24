@@ -424,3 +424,15 @@ body.timer-on .wk-head .inner { gap: 12px; }
 .ready button.on { background: var(--gc); border-color: var(--gc); color: #111; }
 .wk-editing { color: var(--muted); font-weight: 400; }
 body.timer-on .wk-bar { width: 90px; }
+
+/* 4.7 timed exercises (Plank): seconds beside the box */
+.box .tw { display: flex; align-items: center; gap: 5px; }
+.box.tm input { width: 70px; }
+.box .unit { font-size: 13px; color: var(--muted); font-weight: 600; min-width: 22px; }
+.box.tm .pm button { width: 36px; font-size: 13px; }
+.set:has(.box.tm + .box.tm) { min-width: 226px; max-width: 250px; }
+.targets .tu { color: var(--muted); font-size: 12.5px; padding-right: 2px; }
+.seg.meas button { padding: 7px 11px; }
+.sess-total .heldline { margin-top: 10px; font-size: 16px; }
+.sess-total .heldline .muted { font-size: 13px; }
+.lg-mk.tg { border-top-color: var(--faint); }
