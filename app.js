@@ -1,6 +1,6 @@
 /* Fitness Tracker, version 1. All data stays on this computer (IndexedDB) and in backup files John keeps in OneDrive. */
 'use strict';
-const VERSION = '4.7.0';
+const VERSION = '4.8.0';
 const REASONS = [['injury', 'Injury'], ['tired', 'Tired'], ['sick', 'Sick'], ['other', 'Other']];
 const EFFORTS = [['easy', 'Easy'], ['right', 'Just right'], ['hard', 'Too hard']];
 const SWATCHES = ['#3fb950', '#f0883e', '#a371f7', '#4ea1ff', '#f778ba', '#e3b341'];
@@ -400,7 +400,7 @@ function renderWorkout() {
   const counted = s.entries.filter(e => !e.hold);
   const nDone = counted.filter(entryComplete).length;
   const pct = counted.length ? Math.round(nDone / counted.length * 100) : 0;
-  const timers = editing ? '' : `<button class="chip" data-act="timer" data-sec="120">2 min</button><button class="chip" data-act="timer" data-sec="180">3 min</button>`;
+  const timers = editing ? '' : [2, 3].map(m => `<button class="ringbtn" data-act="timer" data-sec="${m * 60}" title="Start a ${m} minute rest timer" aria-label="Start a ${m} minute rest timer"><b>${m}</b><small>min</small></button>`).join('');
   const head = `<div class="wk-head" style="--gc:${g.color}"><div class="inner">
     <div><div class="wk-title">${esc(s.groupName)}</div><div class="wk-var">${editing ? `<span class="wk-editing">Editing ${fmtDate(s.date)} · </span>` : ''}${esc(s.variationName)}</div></div>
     <div><div class="wk-count">${nDone} of ${counted.length} done</div><div class="wk-bar"><i style="width:${pct}%"></i></div></div>
